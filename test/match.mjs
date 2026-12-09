@@ -20,6 +20,11 @@ t('Zomato: exact amount, the usual ~45 min before the estimated order time', () 
   assert.match(strong.reasons.join(), /amount matches/);
 });
 
+t('Zomato: anywhere from ~10 to ~100 min before the estimated order time is normal', () => {
+  for (const lag of [10, 45, 100]) assert.equal(matchAll([shot('s1', 318.20, at(13, 0), 'ZOMATO')], [zomato('r1', 318.20, at(13, 0), lag)]).byShot.get('s1')?.level, 'matched', `lag ${lag}`);
+  assert.equal(matchAll([shot('s1', 318.20, at(13, 0), 'ZOMATO')], [zomato('r1', 318.20, at(13, 0), -60)]).byShot.get('s1'), undefined); // paid an hour after
+});
+
 t('Zomato via Razorpay ("ZOMATO LTD")', () => {
   const m = matchAll([shot('s1', 199, at(12, 0), 'ZOMATO LTD', { via: 'Razorpay' })], [zomato('r1', 199, at(12, 0), 44)]).byShot.get('s1');
   assert.equal(m?.level, 'matched');

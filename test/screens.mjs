@@ -93,6 +93,15 @@ t('times', () => {
   assert.equal(parseWhen('9 Dec 2026, 12:07pm'), new Date(2026, 11, 9, 12, 7).getTime());
   assert.equal(parseWhen('1 Mar 2027, 12:30am'), new Date(2027, 2, 1, 0, 30).getTime());
   assert.equal(parseWhen('no date here'), null);
+  // OCR drops spaces
+  assert.equal(parseWhen('1Dec 2027, 12:12pm'), new Date(2027, 11, 1, 12, 12).getTime());
+  assert.equal(parseWhen('2 Dec 2027,7:06pm'), new Date(2027, 11, 2, 19, 6).getTime());
+});
+
+t('close-up amount misread: page text and "Payment of" line win when they agree', () => {
+  const f = parseShot({ ...merchant, hero: { value: '2081', raw: '2081' } });
+  assert.equal(f.amount, 412.75);
+  assert.match(f.warnings.join(), /close-up read disagreed/);
 });
 
 t('not a Google Pay screenshot', () => {

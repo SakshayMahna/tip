@@ -1,15 +1,16 @@
 // Check screenshot ↔ receipt matching on your real Gmail data, from the terminal.
 //
-//   node tools/match-check.mjs <from YYYY-MM-DD> <to YYYY-MM-DD> [port=8000]
+//   node tools/match-check.mjs <from YYYY-MM-DD> <to YYYY-MM-DD> [port=8000] [--save]
 //
 // Same sign-in as tools/discover.mjs (stop the dev server first): one Authorize click hands a read-only token
 // to this script. It reads the receipts Tip's templates recognise and the payment screenshots Tip filed in
 // that window, runs lib/match.js, and prints every candidate pair with its score and reasons.
-// Nothing is written to disk; the token stays in memory.
+// Nothing is written to disk (the token stays in memory), unless you pass --save: then the screenshot images and
+// what Tip read from them go to examples/shots/gmail/ (private, gitignored), to re-run the reader on them.
 // Screenshots whose notes don't carry read details yet can be supplied from a local OCR run:
 // examples/shots/ocr.local.json (output of tools/ocr-test.html), matched to notes by image size.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { CLIENT_ID } from '../config.js';
 import { TEMPLATES, recognise } from '../templates/index.js';
@@ -17,7 +18,9 @@ import { fromGmail } from '../lib/gmail.js';
 import { isOwnShot, shotImages, parseShotData, SHOT_QUERY, SHOT_HEADER, SHOT_MARK } from '../lib/shots.js';
 import { scorePair, matchAll } from '../lib/match.js';
 
-const [FROM, TO] = process.argv.slice(2, 4), PORT = +(process.argv[4] ?? 8000);
+const SAVE = process.argv.includes('--save');
+const [FROM, TO, port] = process.argv.slice(2).filter(a => a !== '--save'), PORT = +(port ?? 8000);
+const SAVE_DIR = new URL('../examples/shots/gmail/', import.meta.url);
 if (!/^\d{4}-\d\d-\d\d$/.test(FROM ?? '') || !/^\d{4}-\d\d-\d\d$/.test(TO ?? '')) {
   console.error('Usage: node tools/match-check.mjs 2026-12-07 2026-12-10'); process.exit(1);
 }
@@ -93,10 +96,23 @@ for (const id of await listIds(`${SHOT_QUERY} after:${after} before:${before}`))
   if (!isOwnShot(email, m.labelIds ?? [])) continue;
   const own = email.header(SHOT_HEADER) === SHOT_MARK;
   for (const [i, att] of shotImages(email).entries()) {
-    let fields = own ? parseShotData(email.text)?.fields : null, source = 'note';
+    const data = own ? parseShotData(email.text) : null;
+    let fields = data?.fields ?? null, source = 'note';
     if (!fields) { fields = local.find(l => l.size === att.size)?.fields ?? null; source = fields ? 'local OCR' : 'none'; }
     const at = +m.internalDate;
-    if (at >= since && at < until || (fields?.paid_at >= since && fields.paid_at < until)) shots.push({ key: `${id}:${i}`, fields, source });
+    if (!(at >= since && at < until || (fields?.paid_at >= since && fields.paid_at < until))) continue;
+    // The OCR line the date was read from, to see misreads.
+    const dateLine = (data?.ocr?.text ?? '').split('\n').find(l => /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b.*\d{4}/i.test(l));
+    shots.push({ key: `${id}:${i}`, fields, source, at, link: data?.link, dateLine });
+    if (SAVE) {
+      mkdirSync(SAVE_DIR, { recursive: true });
+      if (!att.data && att.id) {
+        const b = (await gmail(`messages/${id}/attachments/${att.id}`)).data;
+        att.data = Buffer.from(b.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+      }
+      if (att.data) writeFileSync(new URL(`${id}_${i}.${att.mimeType.split('/')[1] ?? 'img'}`, SAVE_DIR), att.data);
+      writeFileSync(new URL(`${id}_${i}.json`, SAVE_DIR), JSON.stringify({ id, at, size: att.size, data }, null, 1));
+    }
   }
 }
 
@@ -111,7 +127,9 @@ const { byShot } = matchAll(shots, receipts);
 console.log('\nScreenshots:');
 for (const s of shots.sort((a, b) => (a.fields?.paid_at ?? 0) - (b.fields?.paid_at ?? 0))) {
   const f = s.fields;
-  console.log(`\n  ₹${f?.amount ?? '?'} to ${f?.payee ?? '?'} · ${f?.paid_at ? fmt(f.paid_at) : '?'}  [details from ${s.source}]`);
+  console.log(`\n  ₹${f?.amount ?? '?'} to ${f?.payee ?? '?'} · ${f?.paid_at ? fmt(f.paid_at) : '?'}  [details from ${s.source}; saved ${fmt(s.at)}; ${s.key}]`);
+  if (s.dateLine) console.log(`    OCR date line: ${JSON.stringify(s.dateLine)}`);
+  if (s.link) console.log(`    stored link: ${s.link.status}${s.link.status === 'linked' ? ` ${s.link.merchant} ${s.link.title} (${s.link.by})` : ` (${s.link.by})`}`);
   const m = byShot.get(s.key);
   const r = m && receipts.find(x => x.id === m.receiptId);
   console.log(r ? `    → ${m.level.toUpperCase()} ${Math.round(m.score * 100)}%: ${r.merchant} ₹${(r.record.amount_paise / 100).toFixed(2)} ${r.record.title}` : '    → no match');

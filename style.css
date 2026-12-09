@@ -124,7 +124,8 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 
 /* payment screenshots: no strip; a banner only when something isn't linked */
 .btn.small { padding: 5px 10px; font-size: 13px; }
-#shotAdd { margin-left: auto; }
+#shotAll { margin-left: auto; }
+#shotAll[hidden] + #shotAdd { margin-left: auto; }
 .shotbanner { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 16px; border: 1px solid #d97706; border-radius: 12px; background: var(--surface); font-size: 14px; }
 .shotbanner[hidden] { display: none; }
 .row .badges { display: flex; gap: 4px; justify-content: flex-end; }
@@ -137,7 +138,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 .proof-actions select { max-width: 100%; }
 .account .link + .link { margin-left: 10px; }
 .proof-card, .review-item { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; flex-direction: column; }
-.proof-card.likely { border-color: #d97706; }
+.proof-card.likely, .review-item.review { border-color: #d97706; }
 .proof-card img, .proof-card .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; }
 .proof-card .reasons, .review-item .reasons { display: block; font-size: 12px; margin-top: 4px; }
 .shotfull { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
