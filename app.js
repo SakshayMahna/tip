@@ -848,7 +848,8 @@ function renderReview() {
       h('button', { class: 'proof-open', onclick: () => { delete d.dataset.view; openShot(s); } }, thumbFor(s),
         h('span', {},
           h('b', {}, f?.amount != null ? `${inr(Math.round(f.amount * 100))} to ${f.payee ?? 'unknown'}` : kind === 'reading' ? 'Payment screenshot' : (s.readFailed || s.bad ? 'Could not read this screenshot' : 'Not a Google Pay screenshot')),
-          h('span', { class: 'muted' }, ` · ${when(f?.paid_at ?? s.at)}`), h('br'),
+          h('span', { class: 'muted' }, f && !f.paid_at ? ` · saved ${when(s.at)}` : ` · ${when(f?.paid_at ?? s.at)}`),
+          doubtBadge(s), h('br'),
           h('span', { class: 'muted reasons' }, note))),
       kind === 'reading' ? null : h('div', { class: 'proof-actions' },
         kind === 'review' && r ? [act('✓ Yes', () => decide(s, r, 'confirmed'), 'btn primary small'), act('✗ Not this', () => decide(s, r, 'rejected'))] : null,
@@ -903,12 +904,24 @@ async function wipeTipData() {
 }
 $('wipe').onclick = wipeTipData;
 
+// What Tip isn't sure it read right. Shown as "check" instead of guessing (e.g. using the day it was saved).
+function shotDoubts(s) {
+  const f = s.data?.fields;
+  if (!f) return [];
+  return [
+    !f.paid_at && 'date not read',
+    f.amount == null && 'amount not read',
+    f.amount != null && f.warnings?.some(w => /disagree/.test(w)) && 'amount unsure',
+  ].filter(Boolean);
+}
+const doubtBadge = s => { const d = shotDoubts(s); return d.length ? h('span', { class: 'badge warn', title: 'Open the screenshot to check' }, `⚠ ${d.join(' · ')} · check`) : null; };
+
 function shotDetails(s) {
   const f = s.data?.fields;
   if (!f) return h('p', { class: 'muted', style: 'font-size:13px' }, s.data ? 'Tip could not recognise this screenshot (it reads Google Pay screens for now).' : s.readFailed ? 'Tip could not read this screenshot.' : 'Reading…');
   const rows = [
     ['Paid to', f.payee], ['Amount', f.amount != null ? inr(Math.round(f.amount * 100)) : null], ['Status', f.status],
-    ['When', f.paid_at ? fmt(f.paid_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null],
+    ['When', f.paid_at ? fmt(f.paid_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Not read: check the screenshot'],
     ['UPI ID', [f.payee_hint && `…${f.payee_hint}`, f.payee_handle].filter(Boolean).join('') || null], ['Via', [f.via, f.payee_app].filter(Boolean).join(' · ') || null],
     ['UPI reference', f.upi_ref], ['From', [f.bank, f.account_last4 && `••${f.account_last4}`].filter(Boolean).join(' ') || null],
   ].filter(([, v]) => v);
@@ -920,6 +933,7 @@ function shotDetails(s) {
       h('b', {}, `${r.template.merchant} · ${r.record.title}`),
       h('span', { class: 'muted' }, ` · ${inr(r.record.amount_paise ?? 0)}`))
       : unlinkedNote(s),
+    doubtBadge(s),
     h('dl', { class: 'details' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     f.warnings?.length ? h('p', { class: 'muted', style: 'font-size:12px' }, `Check: ${f.warnings.join('; ')}`) : null);
 }
