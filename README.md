@@ -37,6 +37,24 @@ python3 -m http.server 8000      # then open http://localhost:8000
 
 **GitHub Pages:** push to a public repo → *Settings → Pages → Deploy from branch* (`main`, `/ root`).
 
+## Payment screenshots
+
+Proof that money left your account (a Google Pay or other UPI confirmation) is kept as a screenshot in your own Gmail, filed as a note to yourself. Tip lists the ones in the selected period under **Payment screenshots**, and **Download all** gives you a ZIP for a claim.
+
+- **On a computer:** **+ Add screenshots** and pick the images.
+- **On iPhone, from Google Pay:** tap the share button on the payment screen, then **Tip**. Set this up once with a Shortcut:
+  1. Open **Shortcuts** → **+** → name it **Tip**. In its settings (ⓘ), turn on **Show in Share Sheet** and set it to receive **Images** only.
+  2. Add **Resize Image** → width **1080** (keeps the link small).
+  3. Add **Convert Image** → **JPEG**, quality about **0.8**, **Preserve Metadata** off.
+  4. Add **Base64 Encode** (Line Breaks: **None**), then **URL Encode**.
+  5. Add **Text**: `https://sakshaymahna.github.io/tip/#shot=` followed by the **URL Encoded Text** variable.
+  6. Add **Open URLs**.
+
+  The share opens Tip in Safari with a preview. Tap **Save to Gmail** (the first time, approve the save permission). The image travels after the `#`, which browsers never send to a server, and Tip clears it from the address bar straight away.
+- **Optional, any screen:** duplicate the Shortcut and add **Take Screenshot** at the start, then assign it to **Settings → Accessibility → Touch → Back Tap**.
+
+Only screenshots Tip filed, or that you emailed yourself from your own account, are shown. A screenshot emailed to you by someone else never is. To remove one, delete its email in Gmail.
+
 ## Test
 
 ```

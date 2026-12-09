@@ -699,6 +699,51 @@ $('signout').onclick = () => {
   greet();
 };
 
+// Hand-off from the phone's share sheet: the iPhone Shortcut opens …/tip/#shot=<base64>[,<base64>…].
+// The hash never reaches a server. Read it, wipe it from the address bar and history at once, then
+// show a preview: nothing is saved until the user taps "Save to Gmail" (a link alone can't save anything).
+function takeHandOff() {
+  if (!location.hash.startsWith('#shot=')) return null;
+  const payload = location.hash.slice(6);
+  history.replaceState(null, '', location.pathname + location.search);
+  return payload.split(',').slice(0, 10).map(part => {
+    try { return base64UrlToBytes(decodeURIComponent(part)); } catch { return new Uint8Array(); }
+  });
+}
+
+function showHandOff(images) {
+  const d = $('detail');
+  const good = images.filter(b => imageType(b) && b.length <= MAX_SHOT_BYTES);
+  const urls = good.map(b => URL.createObjectURL(new Blob([b], { type: imageType(b) })));
+  const n = good.length, bad = images.length - n;
+  const msg = h('p', { class: 'muted', style: 'font-size:13px' },
+    n ? `It will be filed in your Gmail as a note to yourself (not in your inbox; nothing is sent). Only save screenshots you took.${bad ? ` ${bad} item${bad === 1 ? ' was' : 's were'} skipped: not an image, or over 10 MB.` : ''}`
+      : 'That share did not contain a readable image (PNG, JPEG, WebP, HEIC or GIF, up to 10 MB).');
+  const save = h('button', { class: 'btn primary' }, n > 1 ? `Save ${n} to Gmail` : 'Save to Gmail');
+  const done = () => { d.close(); urls.forEach(u => URL.revokeObjectURL(u)); };
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      // Sign-in must start inside this tap (popup rules), so check before any other await.
+      if (!(state.token && state.tokenExp > Date.now() + 60000 && canSave())) await signIn();
+      save.textContent = 'Saving…';
+      await saveShots(good);
+      save.replaceWith(h('button', { class: 'btn primary', onclick: () => { done(); if ($('app').hidden) { showApp(); load(); } } }, '✓ Saved · Open Tip'));
+      msg.textContent = 'Saved to your Gmail. You can close this tab and go back to Google Pay.';
+    } catch (e) {
+      save.disabled = false;
+      msg.textContent = e.message;
+    }
+  };
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
+      h('div', { style: 'font-weight:650' }, n > 1 ? `Save ${n} payment screenshots` : 'Save payment screenshot'),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: done }, '×')),
+    h('div', { class: 'body' }, ...urls.map(u => h('img', { class: 'shotfull', src: u, alt: 'Shared screenshot', style: 'margin-bottom:10px' })), msg),
+    h('div', { class: 'foot' }, h('button', { class: 'btn ghost', onclick: done }, 'Cancel'), n ? save : null));
+  d.showModal();
+}
+
 // Start: resume this tab's session if still valid, else offer one-tap "Continue as …".
 function greet() {
   const hint = savedHint();
@@ -710,6 +755,9 @@ if (resumed) {
   showApp();
   load();
 } else greet();
+const handOff = takeHandOff();
+if (handOff) showHandOff(handOff);
+window.addEventListener('hashchange', () => { const imgs = takeHandOff(); if (imgs) showHandOff(imgs); });
 $('search').oninput = e => { state.q = e.target.value.trim().toLowerCase(); renderList(); };
 $('selectAll').onchange = e => { for (const r of visible()) e.target.checked ? state.selected.add(r.id) : state.selected.delete(r.id); renderList(); renderSelection(); };
 $('selClear').onclick = () => { state.selected.clear(); renderList(); renderSelection(); };
