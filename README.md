@@ -39,9 +39,9 @@ python3 -m http.server 8000      # then open http://localhost:8000
 
 ## Payment screenshots
 
-Proof that money left your account (a Google Pay or other UPI confirmation) is kept as a screenshot in your own Gmail, filed as a note to yourself. Tip lists the ones in the selected period under **Payment screenshots**, and **Download all** gives you a ZIP for a claim.
+Proof that money left your account (a Google Pay or other UPI confirmation) is kept as a screenshot in your own Gmail, filed as a note to yourself. Tip lists the ones in the selected period in the **Payment screenshots** strip under the spending summary, and **Download all** gives you a ZIP for a claim.
 
-- **On a computer:** **+ Add screenshots** and pick the images.
+- **On a computer:** **+ Add** and pick the images.
 - **On iPhone, from Google Pay:** tap the share button on the payment screen, then **Tip**. Set this up once with a Shortcut:
   1. Open **Shortcuts** → **+** → name it **Tip**. In its settings (ⓘ), turn on **Show in Share Sheet** and set it to receive **Images** only.
   2. Add **Resize Image** → width **1080** (keeps the link small).

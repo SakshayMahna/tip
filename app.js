@@ -597,13 +597,13 @@ function renderShots() {
   const n = state.shots.length;
   $('shotCount').textContent = n ? `· ${n}` : '';
   $('shotZip').hidden = n === 0;
-  $('shotAdd').textContent = canSave() ? '+ Add screenshots' : 'Allow saving screenshots';
+  $('shotAdd').textContent = canSave() ? '+ Add' : 'Allow saving';
   $('shotEmpty').hidden = n > 0;
-  $('shotEmpty').textContent = `No payment screenshots for ${PERIODS[state.period].toLowerCase()}. Add them here, or share them from your phone.`;
+  $('shotEmpty').textContent = `None for ${PERIODS[state.period].toLowerCase()}. Tap + Add, or share one from Google Pay on your phone.`;
   $('shotGrid').replaceChildren(...state.shots.map(s =>
-    h('button', { class: 'shot', title: 'Open screenshot', onclick: () => openShot(s) },
+    h('button', { class: 'shot', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
       s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
-      h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })))));
+      h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short' })))));
   if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
 }
 
@@ -625,7 +625,7 @@ async function openShot(s) {
 
 // Save images (Uint8Array[]) to Gmail. Returns the number saved.
 async function saveShots(images) {
-  if (!canSave()) throw new Error('Tip doesn\'t have permission to save screenshots yet. Tap "Allow saving screenshots" first.');
+  if (!canSave()) throw new Error('Tip doesn\'t have permission to save screenshots yet. Tap "Allow saving" first.');
   const email = state.email ?? (await gmail('profile?fields=emailAddress')).emailAddress;
   const skipped = [];
   let saved = 0;

@@ -52,6 +52,16 @@
 
     <section class="card summary" id="summary" aria-label="Spending summary"></section>
 
+    <section class="card shots" id="shotsSection" aria-label="Payment screenshots" hidden>
+      <div class="shotshead">
+        <h3>Payment screenshots <span id="shotCount" class="muted"></span></h3>
+        <div class="actions"><button id="shotZip" class="btn ghost small" hidden>Download all</button><button id="shotAdd" class="btn small">+ Add</button></div>
+      </div>
+      <input type="file" id="shotInput" accept="image/*" multiple hidden>
+      <div id="shotGrid" class="shotgrid"></div>
+      <p id="shotEmpty" class="muted shotempty"></p>
+    </section>
+
     <div class="filters">
       <div class="chips" id="chips" role="group" aria-label="Merchant"></div>
       <input id="search" type="search" placeholder="Search restaurant, trip, order…" aria-label="Search receipts">
@@ -63,16 +73,6 @@
     </div>
     <div id="list" class="list"></div>
     <div id="empty" class="empty" hidden></div>
-
-    <section class="shots" id="shotsSection" aria-label="Payment screenshots" hidden>
-      <div class="shotshead">
-        <h3>Payment screenshots <span id="shotCount" class="muted"></span></h3>
-        <div class="actions"><button id="shotZip" class="btn ghost" hidden>Download all</button><button id="shotAdd" class="btn">+ Add screenshots</button></div>
-      </div>
-      <input type="file" id="shotInput" accept="image/*" multiple hidden>
-      <div id="shotGrid" class="shotgrid"></div>
-      <p id="shotEmpty" class="muted shotempty"></p>
-    </section>
   </section>
 </main>
 
