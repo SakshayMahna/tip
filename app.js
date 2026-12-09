@@ -8,7 +8,7 @@ import { parseEml, base64UrlToBytes } from './lib/mime.js';
 import { fromGmail } from './lib/gmail.js';
 import { makeZip } from './lib/zip.js';
 import { TEMPLATES, recognise } from './templates/index.js';
-import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES, SHOT_HEADER, SHOT_MARK, parseShotData, READER } from './lib/shots.js';
+import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES, SHOT_HEADER, SHOT_MARK, parseShotData, READER, isTipNote, TIP_NOTES_QUERY } from './lib/shots.js';
 import { readShot } from './lib/ocr.js';
 import { parseShot } from './lib/screens.js';
 import { matchAll } from './lib/match.js';
@@ -297,11 +297,12 @@ const NO_MATCHES = { byShot: new Map(), byReceipt: new Map() };
 let matches = NO_MATCHES;
 function updateMatches() {
   matches = state.demo ? NO_MATCHES : matchAll(
-    state.shots.map(s => ({ key: s.key, fields: s.data?.fields })),
+    state.shots.map(s => ({ key: s.key, fields: s.data?.fields, decisions: s.data?.decisions })),
     state.receipts.map(r => ({ id: r.id, merchant: r.template.merchant, record: r.record })));
 }
 const shotOf = m => m && state.shots.find(s => s.key === m.shotKey);
 const pct = m => `${Math.round(m.score * 100)}%`;
+const attached = m => Boolean(m) && m.level !== 'likely'; // matched by the model, or confirmed by you
 
 function render() {
   updateMatches();
@@ -432,9 +433,9 @@ function rowFor(r) {
 function proofBadge(r) {
   const m = matches.byReceipt.get(r.id);
   if (!m) return null;
-  const sure = m.level === 'matched';
+  const sure = attached(m);
   return h('span', { class: `badge proof ${sure ? 'good' : 'warn'}`,
-    title: `${sure ? 'Payment screenshot attached' : 'Possible payment screenshot: check it'} (${pct(m)}): ${m.reasons.join(' · ')}` },
+    title: `${sure ? 'Payment screenshot attached' : 'Possible payment screenshot: check it'} (${m.level === 'confirmed' ? 'confirmed by you' : pct(m)}): ${m.reasons.join(' · ')}` },
   sure ? '📎' : '📎?');
 }
 
@@ -513,12 +514,12 @@ function buildZip(receipts) {
     // The matched payment screenshot (confident matches only), as proof the money left your account.
     const m = matches.byReceipt.get(r.id), s = shotOf(m);
     let proof = '';
-    if (m?.level === 'matched' && s?.att.data && !s.bad) {
+    if (attached(m) && s?.att.data && !s.bad) {
       const name = `payment-screenshot.${s.att.mimeType.split('/')[1].replace('jpeg', 'jpg')}`;
       files.push({ name: `${folder}/${name}`, data: s.att.data });
       names.push(name);
       const f = s.data.fields;
-      proof = `${f.app ?? 'screenshot'}: Rs ${f.amount} to ${f.payee ?? '?'}${f.upi_ref ? `, UPI ref ${f.upi_ref}` : ''} (match ${pct(m)})`;
+      proof = `${f.app ?? 'screenshot'}: Rs ${f.amount} to ${f.payee ?? '?'}${f.upi_ref ? `, UPI ref ${f.upi_ref}` : ''} (${m.level === 'confirmed' ? 'confirmed' : `match ${pct(m)}`})`;
     }
     rows.push([dayKey(r.record.purchase_at), time(r.record.purchase_at), r.template.merchant, r.template.category, r.record.title,
       ((r.record.amount_paise ?? 0) / 100).toFixed(2), r.record.status === 'validated' ? 'checked' : 'needs review',
@@ -599,7 +600,7 @@ function openDetail(r) {
     h('div', { class: 'foot' },
       h('button', { class: 'btn', onclick: async () => { try { download(`original-email_${folderOf(r)}.eml`, await rawOf(r), 'message/rfc822'); } catch (e) { alert(e.message); } } }, 'Original email'),
       h('button', { class: 'btn primary', onclick: () => downloadZip([r]) }, 'Download all (ZIP)')));
-  d.showModal();
+  if (!d.open) d.showModal();
 }
 
 function proofSection(r) {
@@ -607,14 +608,50 @@ function proofSection(r) {
   if (!s) return null;
   const f = s.data.fields;
   return [h('h4', {}, 'Payment proof'),
-    h('button', { class: `proof-card ${m.level}`, onclick: () => { $('detail').close(); openShot(s); } },
+    proofCard(s, r, m, { onOpen: () => { $('detail').close(); openShot(s); }, after: () => openDetail(r) },
       s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, '…'),
-      h('span', {},
-        h('b', {}, `${f.amount != null ? inr(Math.round(f.amount * 100)) : '—'} to ${f.payee ?? 'unknown'}`),
-        h('span', { class: 'muted' }, ` · ${f.paid_at ? fmt(f.paid_at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''}`),
-        h('br'),
-        h('span', { class: `badge ${m.level === 'matched' ? 'good' : 'warn'}` }, m.level === 'matched' ? `Matched · ${pct(m)}` : `Likely · ${pct(m)} · check`),
-        h('span', { class: 'muted reasons' }, m.reasons.join(' · '))))];
+      h('b', {}, `${f.amount != null ? inr(Math.round(f.amount * 100)) : '—'} to ${f.payee ?? 'unknown'}`),
+      h('span', { class: 'muted' }, ` · ${f.paid_at ? fmt(f.paid_at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''}`))];
+}
+
+const levelBadge = m => h('span', { class: `badge ${attached(m) ? 'good' : 'warn'}` },
+  m.level === 'confirmed' ? '✓ Confirmed by you' : m.level === 'matched' ? `Matched · ${pct(m)}` : `Likely · ${pct(m)} · check`);
+
+// A screenshot ↔ receipt match, with your say on it: confirm a likely one, reject a wrong one, undo either.
+// Decisions are saved in the screenshot's Gmail note and override the model (and later teach it).
+function proofCard(s, r, m, { onOpen, after }, thumb, ...title) {
+  const act = (label, verdict, cls = 'btn small') =>
+    h('button', { class: cls, onclick: async e => { e.stopPropagation(); e.target.disabled = true; if (await decide(s, r, verdict)) after?.(); else e.target.disabled = false; } }, label);
+  return h('div', { class: `proof-card ${m.level}` },
+    h('button', { class: 'proof-open', onclick: onOpen }, thumb,
+      h('span', {}, ...title, h('br'), levelBadge(m), h('span', { class: 'muted reasons' }, m.reasons.join(' · ')))),
+    h('div', { class: 'proof-actions' },
+      m.level === 'confirmed' ? act('Undo', null, 'btn ghost small')
+        : [m.level === 'likely' ? act('✓ Yes, this is it', 'confirmed', 'btn primary small') : null, act('✗ Not this', 'rejected', 'btn ghost small')]));
+}
+
+// Record (or with verdict null, clear) your decision on a pair, by re-filing the screenshot's note with it.
+async function decide(s, r, verdict) {
+  try {
+    if (!canDelete()) await signIn(`${SCOPE} ${SCOPE_MODIFY}`); // re-filing replaces the note: first time, inside the tap
+    if (!canDelete()) throw new Error('Saving your choice needs the delete permission (Tip replaces the screenshot\'s note). Nothing was changed.');
+    await shotUrl(s);
+    const others = (s.data.decisions ?? []).filter(d => d.receipt !== r.id && !(verdict === 'confirmed' && d.verdict === 'confirmed'));
+    const decisions = verdict ? [...others, { receipt: r.id, merchant: r.template.merchant, verdict, at: Date.now() }] : others;
+    await refileShot(s, { ...s.data, decisions });
+    setStatus(verdict === 'confirmed' ? 'Confirmed: saved with the screenshot.' : verdict === 'rejected' ? 'Got it: Tip won\'t suggest that pair again.' : 'Your choice was undone.');
+    render();
+    return true;
+  } catch (e) { setStatus(e.message); alert(e.message); return false; }
+}
+
+// Replace a Tip screenshot note with one carrying new data (same image and date): Gmail notes can't be edited.
+async function refileShot(s, data) {
+  const { id } = await fileShot({ bytes: s.att.data, mime: s.att.mimeType, data, date: new Date(s.at) });
+  await gmail(`messages/${s.id}/trash?fields=id`, { method: 'POST' });
+  state.shotCache.delete(s.id);
+  Object.assign(s, { id, key: `${id}:0`, data });
+  state.shotCache.set(id, [s]);
 }
 
 // ---------- payment screenshots (stored in your Gmail as notes to yourself) ----------
@@ -665,7 +702,7 @@ function renderShots() {
   updateMatches();
   renderList();
   const n = state.shots.length;
-  const matched = state.shots.filter(s => matches.byShot.get(s.key)?.level === 'matched');
+  const matched = state.shots.filter(s => attached(matches.byShot.get(s.key)));
   // Matched screenshots live on their receipt (📎); the strip shows the ones still to match.
   const shown = state.showAllShots ? state.shots : state.shots.filter(s => !matched.includes(s));
   $('shotCount').replaceChildren(n ? `· ${n - matched.length} to match` : '',
@@ -693,8 +730,41 @@ function shotMatchText(s) {
   const m = matches.byShot.get(s.key);
   const r = m && state.receipts.find(x => x.id === m.receiptId);
   if (!r) return null;
-  return `${m.level === 'matched' ? 'Matched to' : 'Likely'} ${r.template.merchant}: ${r.record.title} (${pct(m)}): ${m.reasons.join(' · ')}`;
+  return `${m.level === 'confirmed' ? 'Confirmed:' : m.level === 'matched' ? 'Matched to' : 'Likely'} ${r.template.merchant}: ${r.record.title}${m.level === 'confirmed' ? '' : ` (${pct(m)})`}: ${m.reasons.join(' · ')}`;
 }
+
+// "Delete Tip data": move everything Tip ever filed in this Gmail account (screenshot notes, any date, and the
+// learned model) to Trash. Only notes that pass isTipNote; screenshots you emailed yourself are yours and stay.
+// Trash, not permanent deletion: that would need full Gmail access. Gmail empties Trash after 30 days.
+async function wipeTipData() {
+  try {
+    if (!canDelete()) await signIn(`${SCOPE} ${SCOPE_MODIFY}`); // first time: inside the tap
+    if (!canDelete()) throw new Error('Deleting needs the extra Gmail permission. Nothing was deleted.');
+    setStatus('Finding everything Tip saved in your Gmail…');
+    const ids = await listIds(TIP_NOTES_QUERY);
+    const tipIds = [];
+    await pool(ids, PARALLEL, async id => {
+      const m = await gmail(`messages/${id}?format=metadata&metadataHeaders=X-Tip&metadataHeaders=Authentication-Results&fields=id,payload/headers`);
+      if (isTipNote(fromGmail(m))) tipIds.push(id);
+    });
+    if (!tipIds.length) { setStatus('Tip has nothing saved in this Gmail account.'); alert('Tip has nothing saved in this Gmail account.'); return; }
+    if (!confirm(`Move all ${tipIds.length} item${tipIds.length === 1 ? '' : 's'} Tip saved in your Gmail to Trash?\n\n` +
+      'That is every payment screenshot Tip filed (any date), with what it read from them and your confirm / reject choices, ' +
+      'plus the learned matching model. Screenshots you emailed yourself are not touched. Your receipts are not touched.\n\n' +
+      'Gmail keeps Trash for 30 days, or you can empty it now.')) { setStatus(''); return; }
+    let done = 0;
+    await pool(tipIds, PARALLEL, async id => {
+      await gmail(`messages/${id}/trash?fields=id`, { method: 'POST' });
+      setStatus(`Moving to Trash ${++done} of ${tipIds.length}…`);
+    });
+    for (const s of state.shots) if (s.url) URL.revokeObjectURL(s.url);
+    Object.assign(state, { shots: state.shots.filter(s => !s.own), shotCache: new Map() });
+    render();
+    $('status').replaceChildren(`Moved ${tipIds.length} item${tipIds.length === 1 ? '' : 's'} to Gmail Trash. `,
+      h('a', { href: 'https://mail.google.com/mail/u/0/#trash', target: '_blank', rel: 'noopener' }, 'Open Trash to empty it now'));
+  } catch (e) { setStatus(e.message); alert(e.message); }
+}
+$('wipe').onclick = wipeTipData;
 
 function shotDetails(s) {
   const f = s.data?.fields;
@@ -708,11 +778,10 @@ function shotDetails(s) {
   const m = matches.byShot.get(s.key);
   const r = m && state.receipts.find(x => x.id === m.receiptId);
   return h('div', {},
-    r ? h('button', { class: `proof-card ${m.level}`, onclick: () => { $('detail').close(); openDetail(r); } },
+    r ? proofCard(s, r, m, { onOpen: () => { $('detail').close(); openDetail(r); }, after: () => openShot(s) },
       logo(r.template),
-      h('span', {}, h('b', {}, `${m.level === 'matched' ? 'Matched' : 'Likely'}: ${r.template.merchant} · ${r.record.title}`),
-        h('span', { class: 'muted' }, ` · ${inr(r.record.amount_paise ?? 0)} · ${pct(m)}`), h('br'),
-        h('span', { class: 'muted reasons' }, m.reasons.join(' · '))))
+      h('b', {}, `${r.template.merchant} · ${r.record.title}`),
+      h('span', { class: 'muted' }, ` · ${inr(r.record.amount_paise ?? 0)}`))
       : h('p', { class: 'muted', style: 'font-size:13px' }, 'Not matched to any receipt in this period.'),
     h('dl', { class: 'details' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     f.warnings?.length ? h('p', { class: 'muted', style: 'font-size:12px' }, `Check: ${f.warnings.join('; ')}`) : null);
@@ -732,7 +801,7 @@ async function openShot(s) {
       h('button', { class: 'btn ghost', onclick: () => { d.close(); trashShots([s]); } }, 'Delete'),
       h('a', { class: 'btn', href: `https://mail.google.com/mail/u/0/#all/${s.id}`, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
       url ? h('button', { class: 'btn primary', onclick: () => download(s.att.filename, s.att.data, s.att.mimeType) }, 'Download') : null));
-  d.showModal();
+  if (!d.open) d.showModal();
 }
 
 // Read a screenshot's details (amount, payee, time, UPI reference…). Runs in this browser; the result is
@@ -772,15 +841,10 @@ async function readPendingShots() {
       try {
         await shotUrl(s);
         if (s.bad) return;
-        s.data = await readScreenshot(s.att.data, s.att.mimeType);
-        if (!s.data) { s.readFailed = true; return; }
-        if (s.own && canDelete()) {
-          const { id } = await fileShot({ bytes: s.att.data, mime: s.att.mimeType, data: s.data, date: new Date(s.at) });
-          await gmail(`messages/${s.id}/trash?fields=id`, { method: 'POST' });
-          state.shotCache.delete(s.id);
-          Object.assign(s, { id, key: `${id}:0` });
-          state.shotCache.set(id, [s]);
-        }
+        const data = await readScreenshot(s.att.data, s.att.mimeType);
+        if (!data) { s.readFailed = true; return; }
+        s.data = data;
+        if (s.own && canDelete()) await refileShot(s, data);
       } catch (e) { s.readFailed = true; console.warn('Could not read screenshot', e); }
       finally {
         setStatus(`Read ${++done} of ${todo.length} payment screenshot${todo.length === 1 ? '' : 's'}…`);

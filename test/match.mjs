@@ -100,4 +100,14 @@ t('two equally good candidates split the confidence: only "likely"', () => {
   assert.equal(m?.level, 'likely');
 });
 
+t('your decisions override the model', () => {
+  const shots = [{ ...shot('s1', 250, at(12, 30), 'ZOMATO'), decisions: [{ receipt: 'r1', verdict: 'rejected' }] }];
+  const receipts = [zomato('r1', 250, at(12, 30)), zomato('r2', 250, at(20, 0))];
+  assert.notEqual(matchAll(shots, receipts).byShot.get('s1')?.receiptId, 'r1'); // rejected: never proposed
+  shots[0].decisions = [{ receipt: 'r2', verdict: 'confirmed' }];
+  const m = matchAll(shots, receipts).byShot.get('s1');
+  assert.equal(m.receiptId, 'r2');
+  assert.equal(m.level, 'confirmed'); // confirmed even though the time fits r1 better
+});
+
 console.log(`matching: ${n} tests pass`);

@@ -2,7 +2,7 @@
 // what Tesseract returns for Google Pay screens (including its typical misreads). Run: node test/screens.mjs
 import assert from 'node:assert/strict';
 import { parseShot, amountCandidates, parseWhen } from '../lib/screens.js';
-import { buildShotEmail, parseShotData, isOwnShot, READER } from '../lib/shots.js';
+import { buildShotEmail, parseShotData, isOwnShot, isTipNote, READER } from '../lib/shots.js';
 import { parseEml } from '../lib/mime.js';
 
 let n = 0;
@@ -109,6 +109,22 @@ t('read data survives the Gmail note round trip', () => {
   assert.match(email.text, /Read by Tip: Rs 412.75 to EXAMPLE FOODS LTD/);
   assert.ok(isOwnShot(email, []));
   assert.equal(email.attachments.length, 1);
+});
+
+t('"Delete Tip data" only ever selects notes Tip filed', () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const raw = buildShotEmail({ email: 'me@example.com', bytes: png, mime: 'image/png' });
+  const note = parseEml(new TextEncoder().encode(raw));
+  assert.ok(isTipNote(note), 'Tip\'s own note');
+  // Someone emails you a message with Tip's header: Gmail adds Authentication-Results, so it's not Tip's.
+  const spoof = parseEml(new TextEncoder().encode('Authentication-Results: mx.google.com; spf=pass\r\n' + raw));
+  assert.ok(!isTipNote(spoof), 'spoofed note from outside');
+  // A screenshot you emailed yourself: yours, not Tip's (no X-Tip header).
+  const mine = parseEml(new TextEncoder().encode(raw.replace(/^X-Tip: .*\r\n/m, '')));
+  assert.ok(!isTipNote(mine), 'your own email');
+  // A future model note counts; an unknown kind does not.
+  assert.ok(isTipNote(parseEml(new TextEncoder().encode(raw.replace(/^X-Tip: .*$/m, 'X-Tip: model/1')))));
+  assert.ok(!isTipNote(parseEml(new TextEncoder().encode(raw.replace(/^X-Tip: .*$/m, 'X-Tip: something-else/1')))));
 });
 
 console.log(`screenshot parser: ${n} tests pass`);

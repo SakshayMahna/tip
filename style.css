@@ -139,8 +139,14 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 .row .badges { display: flex; gap: 4px; justify-content: flex-end; }
 .badge.proof { cursor: help; }
 .shot.likely { border-color: #d97706; }
-.shot.matched { border-color: #0e7c5a; }
-.proof-card { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; cursor: pointer; }
+.shot.matched, .shot.confirmed { border-color: #0e7c5a; }
+.proof-card.confirmed { border-color: #0e7c5a; }
+.proof-open { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.proof-open img, .proof-open .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; }
+.proof-actions { display: flex; gap: 8px; justify-content: flex-end; width: 100%; }
+.proof-actions:empty { display: none; }
+.account .link + .link { margin-left: 10px; }
+.proof-card { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; flex-direction: column; }
 .proof-card.likely { border-color: #d97706; }
 .proof-card img, .proof-card .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; }
 .proof-card .reasons { display: block; font-size: 12px; margin-top: 4px; }
