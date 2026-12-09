@@ -82,9 +82,9 @@ t('amount from the "Payment of" line when the big figure is missing', () => {
 });
 
 t('₹ misreads', () => {
-  assert.deepEqual(amountCandidates('¥100'), [100]);
-  assert.deepEqual(amountCandidates('%81'), [81]);
-  assert.equal(amountCandidates('3539.44')[0], 539.44); // 4+ digits without a comma: first is the sign
+  assert.deepEqual(amountCandidates('¥120'), [120]);
+  assert.deepEqual(amountCandidates('%73'), [73]);
+  assert.equal(amountCandidates('3412.75')[0], 412.75); // 4+ digits without a comma: first is the sign
   assert.equal(amountCandidates('31,750.00')[0], 31750); // has a comma: real
   assert.equal(amountCandidates('₹2,499')[0], 2499);
 });

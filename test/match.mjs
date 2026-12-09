@@ -7,28 +7,28 @@ const t = (name, fn) => { fn(); n++; console.log(`  ✓ ${name}`); };
 const at = (h, m, d = 10) => new Date(2027, 0, d, h, m).getTime();
 const iso = ms => new Date(ms).toISOString();
 const shot = (key, amount, paid_at, payee, extra = {}) => ({ key, fields: { status: 'Completed', amount, paid_at, payee, ...extra } });
-const zomato = (id, rupees, orderAt) => ({ id, merchant: 'Zomato', record: { amount_paise: Math.round(rupees * 100), purchase_at: iso(orderAt) } });
+// Zomato's purchase_at (email time − delivery minutes) lands ~45 min after you pay: build it from the payment time.
+const zomato = (id, rupees, paidAt, lag = 45) => ({ id, merchant: 'Zomato', record: { amount_paise: Math.round(rupees * 100), purchase_at: iso(paidAt + lag * 60000) } });
 const swiggy = (id, rupees, placedAt) => ({ id, merchant: 'Swiggy', record: { amount_paise: Math.round(rupees * 100), placed_at: iso(placedAt), purchase_at: iso(placedAt) } });
 const uber = (id, rupees, paidAt, method = 'off_platform') => ({ id, merchant: 'Uber', record: { amount_paise: Math.round(rupees * 100), paid_at: iso(paidAt), dropoff_at: iso(paidAt), purchase_at: iso(paidAt - 20 * 60000), payment_method: method } });
 
-t('Zomato: exact amount, paid 3 min before the estimated order time', () => {
-  const { byShot } = matchAll([shot('s1', 412.75, at(13, 2), 'EXAMPLE FOODS')], [zomato('r1', 412.75, at(13, 5))]);
-  // payee doesn't say Zomato here; with "ZOMATO" it is stronger:
-  const strong = matchAll([shot('s1', 412.75, at(13, 2), 'ZOMATO')], [zomato('r1', 412.75, at(13, 5))]).byShot.get('s1');
+t('Zomato: exact amount, the usual ~45 min before the estimated order time', () => {
+  const weak = scorePair(shot('', 412.75, at(13, 2), 'EXAMPLE FOODS').fields, zomato('', 412.75, at(13, 2), 42).record, 'Zomato');
+  const strong = matchAll([shot('s1', 412.75, at(13, 2), 'ZOMATO')], [zomato('r1', 412.75, at(13, 2), 42)]).byShot.get('s1');
   assert.equal(strong.level, 'matched');
-  assert.ok(strong.score > (byShot.get('s1')?.score ?? 0));
+  assert.ok(strong.fit > weak.score);
   assert.match(strong.reasons.join(), /amount matches/);
 });
 
 t('Zomato via Razorpay ("ZOMATO LTD")', () => {
-  const m = matchAll([shot('s1', 199, at(12, 0), 'ZOMATO LTD', { via: 'Razorpay' })], [zomato('r1', 199, at(12, 1))]).byShot.get('s1');
+  const m = matchAll([shot('s1', 199, at(12, 0), 'ZOMATO LTD', { via: 'Razorpay' })], [zomato('r1', 199, at(12, 0), 44)]).byShot.get('s1');
   assert.equal(m?.level, 'matched');
 });
 
 t('time decides between two orders of the same amount', () => {
   const { byShot } = matchAll(
     [shot('lunch', 250, at(12, 30), 'ZOMATO'), shot('dinner', 250, at(20, 10), 'ZOMATO')],
-    [zomato('rLunch', 250, at(12, 33)), zomato('rDinner', 250, at(20, 12))]);
+    [zomato('rLunch', 250, at(12, 30), 46), zomato('rDinner', 250, at(20, 10), 43)]);
   assert.equal(byShot.get('lunch').receiptId, 'rLunch');
   assert.equal(byShot.get('dinner').receiptId, 'rDinner');
 });
@@ -52,7 +52,7 @@ t('paying less than the fare does not match', () => {
 });
 
 t('a payment to a shop hours away from any order stays unmatched', () => {
-  const { byShot } = matchAll([shot('s1', 100, at(18, 24), 'TEST STORE')], [zomato('r1', 539.44, at(12, 0)), uber('r2', 120, at(9, 0))]);
+  const { byShot } = matchAll([shot('s1', 100, at(18, 24), 'TEST STORE')], [zomato('r1', 612.30, at(12, 0)), uber('r2', 120, at(9, 0))]);
   assert.equal(byShot.get('s1'), undefined);
 });
 
@@ -69,18 +69,35 @@ t('Swiggy: exact order time is tight', () => {
 
 t('one screenshot, one receipt: no double use', () => {
   const { byShot, byReceipt } = matchAll(
-    [shot('a', 250, at(12, 30), 'ZOMATO'), shot('b', 250, at(12, 31), 'ZOMATO')], [zomato('r1', 250, at(12, 33))]);
+    [shot('a', 250, at(12, 30), 'ZOMATO'), shot('b', 250, at(12, 31), 'ZOMATO')], [zomato('r1', 250, at(12, 30), 45)]);
   assert.equal(byReceipt.size, 1);
   assert.equal([...byShot.values()].length, 1);
 });
 
 t('failed payments never match', () => {
-  assert.equal(scorePair({ status: 'Failed', amount: 250, paid_at: at(12, 30), payee: 'ZOMATO' }, zomato('', 250, at(12, 31)).record, 'Zomato'), null);
+  assert.equal(scorePair({ status: 'Failed', amount: 250, paid_at: at(12, 30), payee: 'ZOMATO' }, zomato('', 250, at(12, 30)).record, 'Zomato'), null);
 });
 
 t('a payment to Swiggy is not matched to a Zomato order', () => {
-  const p = scorePair(shot('', 250, at(12, 30), 'SWIGGY').fields, zomato('', 250, at(12, 31)).record, 'Zomato');
+  const p = scorePair(shot('', 250, at(12, 30), 'SWIGGY').fields, zomato('', 250, at(12, 30)).record, 'Zomato');
   assert.ok(p.score < 0.05);
+});
+
+t('Zomato: receipt higher than the payment by a delivery tip', () => {
+  const m = matchAll([shot('s1', 500, at(19, 0), 'ZOMATO')], [zomato('r1', 530, at(19, 0))]).byShot.get('s1');
+  assert.equal(m?.level, 'matched');
+  assert.match(m.reasons.join(), /tip paid separately/);
+});
+
+t('Uber fare rounded up to the rupee', () => {
+  const m = matchAll([shot('s1', 65, at(18, 24), 'Mr Test Driver')], [uber('r1', 64.40, at(18, 25))]).byShot.get('s1');
+  assert.equal(m?.level, 'matched');
+  assert.match(m.reasons.join(), /rounded up/);
+});
+
+t('two equally good candidates split the confidence: only "likely"', () => {
+  const m = matchAll([shot('s1', 250, at(12, 30), 'ZOMATO')], [zomato('r1', 250, at(12, 30)), zomato('r2', 250, at(12, 30))]).byShot.get('s1');
+  assert.equal(m?.level, 'likely');
 });
 
 console.log(`matching: ${n} tests pass`);
