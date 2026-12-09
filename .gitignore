@@ -1,0 +1,17 @@
+# Personal data: never commit
+tools/redact.local.json
+*.local.json
+/examples/
+*.unredacted.eml
+
+# Template samples are made from real emails: even redacted, they show real orders,
+# trips, places and times. They stay on the maintainer's machine and are never published.
+templates/*/samples/
+templates/*/expected.json
+
+# Python tooling
+.venv/
+__pycache__/
+
+# OS / editor
+.DS_Store

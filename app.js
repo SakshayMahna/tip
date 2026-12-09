@@ -1,0 +1,581 @@
+// Tip (Transaction Intelligence Platform): browser app.
+// Google sign-in (token in memory only) → Gmail read-only → templates → summary, list, bulk ZIP.
+import { CLIENT_ID } from './config.js';
+import { parseEml, base64UrlToBytes } from './lib/mime.js';
+import { fromGmail } from './lib/gmail.js';
+import { makeZip } from './lib/zip.js';
+import { TEMPLATES, recognise } from './templates/index.js';
+
+const SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const DAY = 86400000, IST = 330 * 60000, BUFFER_DAYS = 2;
+const PARALLEL = 6; // concurrent Gmail requests (more triggers Gmail's per-user concurrency limit)
+const PERIODS = { 'this-month': 'This month', 'last-month': 'Last month', '30': 'Last 30 days', '90': 'Last 90 days' };
+const ROLE_LABEL = { tax_invoice: 'Tax invoice', supporting: 'Order summary', receipt: 'Receipt' };
+const PAYMENT_LABEL = { digital_unknown: 'Paid online (via Zomato)', off_platform: 'Paid to driver (cash or UPI)' };
+
+// cache: Gmail message id -> receipt or null (not a receipt). Memory only; gone when the tab closes.
+const state = { token: null, tokenExp: 0, period: '30', range: null, receipts: [], selected: new Set(), merchant: 'all', q: '', cache: new Map() };
+const $ = id => document.getElementById(id);
+const dark = matchMedia('(prefers-color-scheme: dark)');
+
+// ---------- formatting ----------
+const inr = p => (p < 0 ? '−₹' : '₹') + (Math.abs(p) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const inrShort = p => '₹' + Math.round(p / 100).toLocaleString('en-IN');
+const fmt = (iso, o) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...o });
+const time = iso => fmt(iso, { hour: 'numeric', minute: '2-digit' });
+const dayKey = t => new Date(+new Date(t) + IST).toISOString().slice(0, 10);
+const dayLabel = key => new Date(key + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+const amountOf = r => r.record.amount_paise ?? 0;
+const chartColor = t => (dark.matches ? t.brand.chartDark : t.brand.chart);
+
+// Tiny DOM builder: text is always set as text nodes (email content is never parsed as HTML).
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'checked') el.checked = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat(Infinity).filter(x => x != null && x !== false));
+  return el;
+}
+
+const logo = (t, size = '') => h('span', {
+  class: `logo ${size}`, 'aria-hidden': 'true',
+  style: `background:${t.brand.tile};color:${t.brand.ink};${t.brand.italic ? 'font-style:italic;' : ''}`,
+}, t.brand.wordmark);
+
+// ---------- periods ----------
+function rangeFor(period) {
+  const now = Date.now();
+  const ist = new Date(now + IST), y = ist.getUTCFullYear(), m = ist.getUTCMonth();
+  const monthStart = (yy, mm) => Date.UTC(yy, mm, 1) - IST;
+  if (period === 'this-month') return { since: monthStart(y, m), until: now };
+  if (period === 'last-month') return { since: monthStart(y, m - 1), until: monthStart(y, m) };
+  return { since: now - +period * DAY, until: now };
+}
+
+// ---------- Google + Gmail ----------
+// Staying signed in: Google gives a browser-only app a 1-hour token and no refresh token.
+// - The token is kept in sessionStorage: survives reloads, dropped when the tab closes or it expires.
+// - Only the Gmail address is kept in localStorage, so the next sign-in is one tap with no consent screen.
+const TOKEN_KEY = 'tip.session', HINT_KEY = 'tip.account';
+const savedHint = () => localStorage.getItem(HINT_KEY);
+function savedToken() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(TOKEN_KEY));
+    if (s && s.exp > Date.now() + 60000) return s;
+  } catch {}
+  sessionStorage.removeItem(TOKEN_KEY);
+  return null;
+}
+function setToken(token, expiresIn) {
+  state.token = token;
+  state.tokenExp = token ? Date.now() + expiresIn * 1000 : 0;
+  if (token) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, exp: state.tokenExp }));
+  else sessionStorage.removeItem(TOKEN_KEY);
+}
+
+function signIn() {
+  return new Promise((resolve, reject) => {
+    if (!window.google?.accounts?.oauth2) return reject(new Error('Google sign-in did not load. Check your connection and reload.'));
+    const hint = savedHint();
+    google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: SCOPE, ...(hint && { login_hint: hint }),
+      callback: r => {
+        if (r.error) return reject(new Error(r.error_description || r.error));
+        setToken(r.access_token, +r.expires_in || 3600);
+        resolve(r.access_token);
+      },
+      error_callback: e => reject(new Error(e.type === 'popup_closed' ? 'Sign-in was cancelled.' : e.message || e.type)),
+    }).requestAccessToken(hint ? { prompt: '' } : {}); // prompt '' skips the consent screen once granted
+  });
+}
+
+// Show which Gmail account is connected, and remember it as the next sign-in hint.
+async function showAccount() {
+  try {
+    const { emailAddress } = await gmail('profile?fields=emailAddress');
+    localStorage.setItem(HINT_KEY, emailAddress);
+    $('accountLabel').textContent = emailAddress;
+  } catch {}
+}
+
+// Gmail's per-user quota is per minute: on a rate limit, all parallel requests pause together (up to a minute).
+let pauseUntil = 0;
+async function gmail(path) {
+  for (let attempt = 0; ; attempt++) {
+    while (Date.now() < pauseUntil) await new Promise(r => setTimeout(r, pauseUntil - Date.now()));
+    if (state.token && Date.now() > state.tokenExp - 30000) setToken(null);
+    if (!state.token) throw new Error('Your Google session expired. Press Refresh to continue.');
+    const res = await fetch(`${API}/${path}`, { headers: { Authorization: `Bearer ${state.token}` } });
+    if (res.status === 401) { setToken(null); throw new Error('Your Google session expired. Press Refresh to continue.'); }
+    if (res.ok) return res.json();
+    // Gmail signals rate limits as 429, or as 403 with reason rateLimitExceeded / userRateLimitExceeded.
+    const err = await res.json().catch(() => ({}));
+    const reason = err.error?.errors?.[0]?.reason ?? err.error?.status ?? '';
+    const limited = res.status === 429 || res.status >= 500 || /rate ?limit|concurrent/i.test(`${reason} ${err.error?.message ?? ''}`);
+    if (limited && attempt < 10) {
+      const wait = Math.min(60000, 1000 * 2 ** attempt);
+      if (Date.now() + wait > pauseUntil) { pauseUntil = Date.now() + wait; if (wait >= 4000) setStatus(`Gmail asked to slow down. Waiting ${wait / 1000}s…`); }
+      continue;
+    }
+    throw new Error(`Gmail returned ${res.status}${reason ? ` (${reason})` : ''}: ${err.error?.message ?? 'request failed'}`);
+  }
+}
+
+// Run fn over items with at most `limit` in flight.
+async function pool(items, limit, fn) {
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const i = next++; await fn(items[i], i); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+// Attachments and the original email are fetched only when needed (download / ZIP), then kept in memory.
+async function attachmentData(r, att) {
+  if (!att.data) att.data = base64UrlToBytes((await gmail(`messages/${r.id}/attachments/${att.id}`)).data);
+  return att.data;
+}
+async function rawOf(r) {
+  if (!r.raw) r.raw = base64UrlToBytes((await gmail(`messages/${r.id}?format=raw&fields=raw`)).raw);
+  return r.raw;
+}
+
+async function listIds(query) {
+  const ids = [];
+  let page = '';
+  do {
+    const r = await gmail(`messages?q=${encodeURIComponent(query)}&maxResults=500${page && `&pageToken=${page}`}`);
+    ids.push(...(r.messages ?? []).map(m => m.id));
+    page = r.nextPageToken ?? '';
+  } while (page);
+  return ids;
+}
+
+// ---------- loading ----------
+const setStatus = msg => { $('status').textContent = msg; };
+function setProgress(f) {
+  $('progress').hidden = f == null;
+  $('progress').firstElementChild.style.width = `${Math.round((f ?? 0) * 100)}%`;
+}
+
+function showApp() {
+  $('welcome').hidden = true;
+  $('app').hidden = false;
+  $('account').hidden = false;
+  $('accountLabel').textContent = savedHint() ?? 'Gmail connected';
+  $('signout').textContent = 'Sign out';
+  showAccount();
+}
+
+async function connect() {
+  try {
+    await signIn();
+    showApp();
+    await load();
+  } catch (e) {
+    setStatus(e.message);
+    if ($('app').hidden) alert(e.message);
+  }
+}
+
+// Demo: the redacted samples shipped in templates/*/samples (file names come from expected.json).
+async function demo() {
+  const receipts = [];
+  for (const t of TEMPLATES) {
+    const dir = `templates/${t.id.replace('.', '-')}`;
+    const expected = await (await fetch(`${dir}/expected.json`)).json();
+    for (const file of Object.keys(expected).filter(k => !k.startsWith('_'))) {
+      const raw = new Uint8Array(await (await fetch(`${dir}/samples/${encodeURIComponent(file)}`)).arrayBuffer());
+      const email = parseEml(raw);
+      const hit = recognise(email);
+      if (hit) receipts.push({ id: file, raw, email, ...hit });
+    }
+  }
+  receipts.sort((a, b) => b.record.purchase_at.localeCompare(a.record.purchase_at));
+  const times = receipts.map(r => Date.parse(r.record.purchase_at));
+  const since = Date.parse(dayKey(Math.min(...times)) + 'T00:00:00Z') - IST - 6 * DAY;
+  Object.assign(state, { demo: true, receipts, selected: new Set(), range: { since, until: Math.max(...times) + DAY } });
+  $('welcome').hidden = true; $('app').hidden = false; $('account').hidden = false;
+  $('accountLabel').textContent = 'Sample data';
+  $('signout').textContent = 'Exit demo';
+  setStatus('Showing redacted sample receipts. Connect Gmail to see your own.');
+  render();
+}
+
+async function load() {
+  const wasDemo = state.demo;
+  if (wasDemo) Object.assign(state, { demo: false, receipts: [], selected: new Set() });
+  try {
+    if (!state.token) await signIn();
+    if (wasDemo) showApp();
+    const range = rangeFor(state.period);
+    const after = Math.floor((range.since - BUFFER_DAYS * DAY) / 1000); // epoch seconds: avoids Gmail's PST date parsing
+    const before = Math.ceil((range.until + BUFFER_DAYS * DAY) / 1000);
+    // Each template's query in its own parentheses: in Gmail search OR binds tighter than the implicit AND.
+    const query = `(${TEMPLATES.map(t => `(${t.gmailQuery})`).join(' OR ')}) after:${after} before:${before}`;
+
+    setStatus('Searching Gmail…');
+    setProgress(0.02);
+    const ids = await listIds(query);
+    const inRange = r => { const t = Date.parse(r.record.purchase_at); return t >= range.since && t < range.until; };
+    const collect = () => ids.map(id => state.cache.get(id)).filter(r => r && inRange(r))
+      .sort((a, b) => b.record.purchase_at.localeCompare(a.record.purchase_at));
+    const keep = new Set(ids);
+    Object.assign(state, { range, receipts: collect(), selected: new Set([...state.selected].filter(id => keep.has(id))) });
+    render();
+
+    // Read only emails not seen this session; show receipts as they arrive.
+    const todo = ids.filter(id => !state.cache.has(id));
+    let done = 0, queued = false;
+    const refreshSoon = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; state.receipts = collect(); render(); });
+    };
+    await pool(todo, PARALLEL, async id => {
+      const m = await gmail(`messages/${id}?format=full&fields=id,payload`);
+      const email = fromGmail(m);
+      const hit = recognise(email);
+      state.cache.set(id, hit ? { id, raw: null, email, ...hit } : null);
+      done++;
+      setStatus(`Reading emails ${done} of ${todo.length}…`);
+      setProgress(done / todo.length);
+      if (hit) refreshSoon();
+    });
+    state.receipts = collect();
+    setProgress(null);
+    const receipts = state.receipts;
+    const skipped = ids.length - receipts.length;
+    setStatus(`Checked ${ids.length} email${ids.length === 1 ? '' : 's'} · ${receipts.length} receipt${receipts.length === 1 ? '' : 's'}` +
+      (skipped ? ` · ${skipped} skipped (promotions or outside the period)` : ''));
+    render();
+  } catch (e) {
+    setProgress(null);
+    setStatus(e.message);
+  }
+}
+
+// ---------- rendering ----------
+const visible = () => state.receipts.filter(r =>
+  (state.merchant === 'all' || r.template.id === state.merchant) &&
+  (!state.q || `${r.template.merchant} ${r.record.title} ${r.record.subtitle ?? ''} ${r.record.order_id ?? ''}`.toLowerCase().includes(state.q)));
+
+function render() {
+  renderPeriods();
+  renderSummary();
+  renderChips();
+  renderList();
+  renderSelection();
+}
+
+function renderPeriods() {
+  $('periods').replaceChildren(...Object.entries(PERIODS).map(([k, label]) =>
+    h('button', { role: 'tab', 'aria-selected': String(!state.demo && k === state.period), onclick: () => { state.period = k; renderPeriods(); load(); } }, label)));
+}
+
+function renderSummary() {
+  const all = state.receipts;
+  const total = all.reduce((s, r) => s + amountOf(r), 0);
+  const review = all.filter(r => r.record.status !== 'validated').length;
+  const docs = all.reduce((s, r) => s + r.record.documents.length, 0);
+  const byMerchant = TEMPLATES.map(t => {
+    const rs = all.filter(r => r.template.id === t.id);
+    return { t, count: rs.length, total: rs.reduce((s, r) => s + amountOf(r), 0) };
+  }).filter(m => m.count);
+
+  const toggle = id => { state.merchant = state.merchant === id ? 'all' : id; render(); };
+  $('summary').replaceChildren(...[
+    h('div', { class: 'top' },
+      h('div', {},
+        h('div', { class: 'kicker' }, `Spent · ${state.demo ? 'Sample data' : PERIODS[state.period]}`),
+        h('div', { class: 'hero' }, inr(total))),
+      h('div', { class: 'stats' },
+        h('div', { class: 'stat' }, h('b', {}, String(all.length)), h('span', {}, 'receipts')),
+        h('div', { class: 'stat' }, h('b', {}, String(docs)), h('span', {}, 'documents')),
+        h('div', { class: `stat ${review ? 'warn' : ''}` }, h('b', {}, review ? `⚠ ${review}` : '✓ 0'), h('span', {}, 'need review')))),
+    total ? h('div', { class: 'split', role: 'img', 'aria-label': byMerchant.map(m => `${m.t.merchant} ${inr(m.total)}`).join(', ') },
+      byMerchant.map(m => h('div', { style: `flex:${m.total};background:${chartColor(m.t)}` }))) : null,
+    h('div', { class: 'legend' }, byMerchant.map(m =>
+      h('button', { 'aria-pressed': String(state.merchant === m.t.id), title: `Show only ${m.t.merchant}`, onclick: () => toggle(m.t.id) },
+        h('span', { class: 'sw', style: `background:${chartColor(m.t)}` }),
+        h('span', {}, m.t.merchant, ' · ', h('b', {}, inr(m.total)),
+          h('span', { class: 'muted' }, ` · ${m.count} · ${Math.round((m.total / total) * 100)}%`))))),
+    total ? dailyChart() : null].filter(Boolean));
+}
+
+// Daily spend, stacked by merchant. One bar per IST day in the period; hover/focus for exact values.
+function dailyChart() {
+  const { since, until } = state.range;
+  const days = [];
+  for (let t = Date.parse(dayKey(since) + 'T00:00:00Z'); t <= Date.parse(dayKey(until - 1) + 'T00:00:00Z'); t += DAY) days.push(new Date(t).toISOString().slice(0, 10));
+  const sums = new Map(days.map(d => [d, new Map()]));
+  for (const r of state.receipts) {
+    const m = sums.get(dayKey(r.record.purchase_at));
+    if (m) m.set(r.template, (m.get(r.template) ?? 0) + amountOf(r));
+  }
+  const dayTotal = d => [...sums.get(d).values()].reduce((a, b) => a + b, 0);
+  const max = Math.max(...days.map(dayTotal), 1);
+  const tip = $('tooltip');
+
+  const show = (el, d) => {
+    const parts = [...sums.get(d)].map(([t, v]) => h('div', {}, h('span', { class: 'sw', style: `background:${chartColor(t)}` }), `${t.merchant} ${inr(v)}`));
+    tip.replaceChildren(h('div', {}, h('b', {}, dayLabel(d))), ...(parts.length ? parts : [h('div', {}, 'No receipts')]),
+      parts.length > 1 ? h('div', {}, h('b', {}, `Total ${inr(dayTotal(d))}`)) : null);
+    tip.hidden = false;
+    const b = el.getBoundingClientRect(), w = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(8, b.left + b.width / 2 - w / 2), innerWidth - w - 8)}px`;
+    tip.style.top = `${b.top - tip.offsetHeight - 8}px`;
+  };
+  const hide = () => { tip.hidden = true; };
+
+  return h('div', { class: 'chart' },
+    h('div', { class: 'kicker', style: 'margin-bottom:8px' }, 'Daily spend'),
+    h('span', { class: 'gridmax' }, inrShort(max)),
+    h('div', { class: 'bars' }, days.map(d =>
+      h('div', { class: 'bar', tabindex: '0', 'aria-label': `${dayLabel(d)}: ${inr(dayTotal(d))}`,
+        onmouseenter: e => show(e.currentTarget, d), onfocus: e => show(e.currentTarget, d), onmouseleave: hide, onblur: hide },
+        [...sums.get(d)].map(([t, v]) => h('div', { style: `height:calc(${(v / max) * 100}% - 2px);background:${chartColor(t)}` }))))),
+    h('div', { class: 'axis' }, h('span', {}, dayLabel(days[0])), h('span', {}, dayLabel(days.at(-1)))));
+}
+
+function renderChips() {
+  const chip = (id, label, t) => h('button', { 'aria-pressed': String(state.merchant === id), onclick: () => { state.merchant = id; render(); } },
+    t ? logo(t, 'sm') : null, label);
+  $('chips').replaceChildren(chip('all', 'All'), ...TEMPLATES.map(t => chip(t.id, t.merchant, t)));
+}
+
+function renderList() {
+  const rows = visible();
+  const groups = new Map();
+  for (const r of rows) {
+    const k = dayKey(r.record.purchase_at);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  $('list').replaceChildren(...[...groups].map(([k, rs]) => [
+    h('div', { class: 'day' }, h('span', {}, dayLabel(k)), h('span', {}, inr(rs.reduce((s, r) => s + amountOf(r), 0)))),
+    h('div', { class: 'group' }, rs.map(rowFor)),
+  ]).flat());
+
+  const total = rows.reduce((s, r) => s + amountOf(r), 0);
+  $('count').textContent = rows.length ? `${rows.length} shown · ${inr(total)}` : '';
+  $('selectAll').checked = rows.length > 0 && rows.every(r => state.selected.has(r.id));
+  $('selectAll').disabled = rows.length === 0;
+  const empty = $('empty');
+  empty.hidden = rows.length > 0;
+  empty.textContent = state.receipts.length ? 'No receipts match this filter.' : `No Zomato or Uber receipts found for ${PERIODS[state.period].toLowerCase()}.`;
+}
+
+function rowFor(r) {
+  const ok = r.record.status === 'validated';
+  const sel = state.selected.has(r.id);
+  return h('div', { class: `row ${sel ? 'selected' : ''}`, onclick: () => openDetail(r) },
+    h('label', { class: 'tap', onclick: e => e.stopPropagation() },
+      h('input', { type: 'checkbox', checked: sel, 'aria-label': `Select ${r.record.title}`,
+        onchange: e => toggleSelect(r.id, e.target.checked) })),
+    logo(r.template),
+    h('div', { class: 'main' },
+      h('div', { class: 'title' }, r.record.title),
+      h('div', { class: 'sub' }, `${r.template.merchant} · ${time(r.record.purchase_at)}${r.record.subtitle ? ' · ' + r.record.subtitle : ''}`)),
+    h('div', { class: 'right' },
+      h('div', { class: 'amount' }, r.record.amount_paise == null ? '—' : inr(r.record.amount_paise)),
+      h('span', { class: `badge ${ok ? 'good' : 'warn'}`, title: ok ? 'Amounts and references checked' : r.record.problems.join('; ') },
+        ok ? '✓ Checked' : '⚠ Review')));
+}
+
+// ---------- selection ----------
+function toggleSelect(id, on) {
+  on ? state.selected.add(id) : state.selected.delete(id);
+  renderList();
+  renderSelection();
+}
+
+function renderSelection() {
+  const sel = state.receipts.filter(r => state.selected.has(r.id));
+  $('selbar').hidden = sel.length === 0;
+  $('selCount').textContent = `${sel.length} selected`;
+  $('selTotal').textContent = `· ${inr(sel.reduce((s, r) => s + amountOf(r), 0))}`;
+  const printable = sel.filter(isEmailReceipt).length;
+  $('selPrint').hidden = printable === 0;
+  $('selPrint').textContent = `Print ${printable} receipt${printable === 1 ? '' : 's'}`;
+}
+
+// ---------- documents, ZIP, printing ----------
+const isEmailReceipt = r => r.record.documents.some(d => d.role === 'receipt');
+const slug = s => s.normalize('NFKD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+const folderOf = r => `${dayKey(r.record.purchase_at)}_${r.template.merchant}_${slug(r.record.title)}_${((r.record.amount_paise ?? 0) / 100).toFixed(2)}`;
+
+function receiptHtml(htmls) {
+  const clean = s => s.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  const body = s => s.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? s;
+  const styles = s => (s.match(/<style[\s\S]*?<\/style>/gi) ?? []).join('');
+  return `<!doctype html><html><head><meta charset="utf-8">` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">` +
+    `<title>Receipts</title>${clean(styles(htmls[0]))}` +
+    `<style>.ir-page{break-after:page}.ir-page:last-child{break-after:auto}.ir-note{font:14px system-ui;background:#fffbeb;color:#92400e;padding:10px 14px;text-align:center}@media print{.ir-note{display:none}}</style></head>` +
+    `<body><div class="ir-note">To save as PDF: Print (⌘P / Ctrl+P, or Share → Print on iPhone) → Save as PDF. Images are blocked for privacy.</div>` +
+    htmls.map(x => `<div class="ir-page">${clean(body(x))}</div>`).join('') + `</body></html>`;
+}
+
+function openHtml(doc) {
+  const url = URL.createObjectURL(new Blob([doc], { type: 'text/html' }));
+  window.open(url, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function download(name, data, type) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.body.appendChild(h('a', { href: url, download: name, hidden: true }));
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+const csvCell = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+
+// Fetch any attachments / original emails not yet downloaded, in parallel.
+async function prefetch(receipts) {
+  const jobs = receipts.flatMap(r => [
+    () => rawOf(r),
+    ...r.record.documents.map(d => r.email.attachments.find(a => a.filename === d.file)).filter(Boolean).map(a => () => attachmentData(r, a)),
+  ]);
+  let done = 0;
+  await pool(jobs, PARALLEL, async job => { await job(); setStatus(`Preparing download ${++done} of ${jobs.length}…`); });
+}
+
+function buildZip(receipts) {
+  const files = [];
+  const rows = [['Date', 'Time', 'Merchant', 'Category', 'Description', 'Amount (INR)', 'Status', 'Reference', 'Payment', 'Folder', 'Documents']];
+  for (const r of [...receipts].sort((a, b) => a.record.purchase_at.localeCompare(b.record.purchase_at))) {
+    const folder = folderOf(r);
+    const names = [];
+    for (const doc of r.record.documents) {
+      const att = r.email.attachments.find(a => a.filename === doc.file);
+      if (att) { files.push({ name: `${folder}/${att.filename}`, data: att.data }); names.push(att.filename); }
+      else if (doc.role === 'receipt' && r.email.html) { files.push({ name: `${folder}/receipt.html`, data: receiptHtml([r.email.html]) }); names.push('receipt.html'); }
+    }
+    files.push({ name: `${folder}/original-email.eml`, data: r.raw });
+    rows.push([dayKey(r.record.purchase_at), time(r.record.purchase_at), r.template.merchant, r.template.category, r.record.title,
+      ((r.record.amount_paise ?? 0) / 100).toFixed(2), r.record.status === 'validated' ? 'checked' : 'needs review',
+      r.record.order_id ?? '', PAYMENT_LABEL[r.record.payment_method] ?? r.record.payment_method ?? '', folder, names.join('; ')]);
+  }
+  files.unshift({ name: 'summary.csv', data: '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n' });
+  return makeZip(files);
+}
+
+function zipName(receipts) {
+  const keys = receipts.map(r => dayKey(r.record.purchase_at)).sort();
+  return `receipts_${keys[0]}_to_${keys.at(-1)}.zip`;
+}
+
+async function downloadZip(receipts) {
+  const before = $('status').textContent;
+  try {
+    await prefetch(receipts);
+    download(zipName(receipts), buildZip(receipts), 'application/zip');
+    setStatus(before);
+  } catch (e) {
+    setStatus(e.message);
+    alert(e.message);
+  }
+}
+
+async function downloadAttachment(r, att) {
+  try { download(att.filename, await attachmentData(r, att), att.mimeType); } catch (e) { alert(e.message); }
+}
+
+// ---------- detail sheet ----------
+const HIDDEN = new Set(['documents', 'problems', 'purchase_at', 'amount_paise', 'title', 'subtitle', 'template', 'status']);
+const fieldValue = (k, v) =>
+  /_at$/.test(k) ? fmt(v, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  : /_paise$/.test(k) ? inr(v)
+  : k === 'payment_method' ? PAYMENT_LABEL[v] ?? v
+  : Array.isArray(v) ? v.map(x =>
+      typeof x !== 'object' ? String(x)
+      : x.name != null ? `${x.name}${x.qty > 1 ? ` ×${x.qty}` : ''}${x.amount_paise != null ? ` ${inr(x.amount_paise)}` : ''}`
+      : x.amount_paise != null ? `${x.label} ${inr(x.amount_paise)}`
+      : JSON.stringify(x)).join(' · ')
+  : String(v);
+
+function openDetail(r) {
+  const d = $('detail');
+  const ok = r.record.status === 'validated';
+  const docs = r.record.documents.map(doc => {
+    const att = r.email.attachments.find(a => a.filename === doc.file);
+    if (att) {
+      return h('div', { class: 'doc' }, h('span', { class: 'ico' }, 'PDF'),
+        h('div', { class: 'meta' }, h('div', {}, ROLE_LABEL[doc.role] ?? doc.role), h('div', {}, `${att.filename} · ${Math.max(1, Math.round((att.size ?? att.data?.length ?? 0) / 1024))} KB`)),
+        h('button', { class: 'btn', onclick: () => downloadAttachment(r, att) }, 'Download'));
+    }
+    if (doc.role === 'receipt' && r.email.html) {
+      return h('div', { class: 'doc' }, h('span', { class: 'ico' }, 'HTML'),
+        h('div', { class: 'meta' }, h('div', {}, 'Receipt'), h('div', {}, 'Valid for reimbursement · open and print to PDF')),
+        h('button', { class: 'btn', onclick: () => openHtml(receiptHtml([r.email.html])) }, 'Open'));
+    }
+    return null;
+  });
+
+  d.replaceChildren(
+    h('div', { class: 'head' }, logo(r.template, 'lg'),
+      h('div', {}, h('div', { style: 'font-weight:650' }, r.record.title), h('div', { class: 'muted', style: 'font-size:13px' }, `${r.template.merchant} · ${r.template.category}`)),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: () => d.close() }, '×')),
+    h('div', { class: 'body' },
+      h('div', { class: 'big' }, r.record.amount_paise == null ? '—' : inr(r.record.amount_paise)),
+      h('div', { class: 'muted' }, fmt(r.record.purchase_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }), '  ',
+        h('span', { class: `badge ${ok ? 'good' : 'warn'}` }, ok ? '✓ Checked' : '⚠ Needs review')),
+      r.record.problems.length ? h('div', { class: 'banner warn' }, r.record.problems.join('; ')) : null,
+      h('h4', {}, 'Documents'), h('div', { class: 'docs' }, docs),
+      h('h4', {}, 'Details'),
+      h('dl', { class: 'details' }, Object.entries(r.record).filter(([k, v]) => !HIDDEN.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length) &&
+          !(k === 'payment_label' && String(v).toLowerCase() === r.record.payment_method))
+        .map(([k, v]) => [h('dt', {}, k.replace(/_/g, ' ').replace(/ paise$/, '')), h('dd', {}, fieldValue(k, v))]))),
+    h('div', { class: 'foot' },
+      h('button', { class: 'btn', onclick: async () => { try { download(`original-email_${folderOf(r)}.eml`, await rawOf(r), 'message/rfc822'); } catch (e) { alert(e.message); } } }, 'Original email'),
+      h('button', { class: 'btn primary', onclick: () => downloadZip([r]) }, 'Download all (ZIP)')));
+  d.showModal();
+}
+
+// ---------- wiring ----------
+$('welcomeTiles').replaceChildren(...TEMPLATES.map(t => logo(t, 'lg')));
+$('connect').onclick = connect;
+$('demo').onclick = () => demo().catch(e => alert(`Could not load samples: ${e.message}`));
+// Samples are private (made from real emails), so the demo only exists where they are present.
+fetch(`templates/${TEMPLATES[0].id.replace('.', '-')}/expected.json`, { method: 'HEAD' })
+  .then(r => { $('demo').hidden = !r.ok; }).catch(() => { $('demo').hidden = true; });
+$('reload').onclick = load;
+$('signout').onclick = () => {
+  if (!state.demo) { // "Exit demo" keeps the Gmail sign-in; "Sign out" forgets it
+    if (state.token) window.google?.accounts?.oauth2?.revoke(state.token, () => {});
+    setToken(null);
+    localStorage.removeItem(HINT_KEY);
+    state.cache = new Map();
+  }
+  Object.assign(state, { demo: false, receipts: [], selected: new Set() });
+  $('app').hidden = true; $('account').hidden = true; $('welcome').hidden = false; $('selbar').hidden = true;
+  setStatus('');
+  greet();
+};
+
+// Start: resume this tab's session if still valid, else offer one-tap "Continue as …".
+function greet() {
+  const hint = savedHint();
+  $('connect').textContent = hint ? `Continue as ${hint}` : 'Connect Gmail';
+}
+const resumed = savedToken();
+if (resumed) {
+  Object.assign(state, { token: resumed.token, tokenExp: resumed.exp });
+  showApp();
+  load();
+} else greet();
+$('search').oninput = e => { state.q = e.target.value.trim().toLowerCase(); renderList(); };
+$('selectAll').onchange = e => { for (const r of visible()) e.target.checked ? state.selected.add(r.id) : state.selected.delete(r.id); renderList(); renderSelection(); };
+$('selClear').onclick = () => { state.selected.clear(); renderList(); renderSelection(); };
+$('selZip').onclick = () => downloadZip(state.receipts.filter(r => state.selected.has(r.id)));
+$('selPrint').onclick = () => openHtml(receiptHtml(state.receipts.filter(r => state.selected.has(r.id) && isEmailReceipt(r)).map(r => r.email.html)));
+$('detail').addEventListener('click', e => { if (e.target === $('detail')) $('detail').close(); });
+dark.addEventListener('change', () => state.receipts.length && renderSummary());

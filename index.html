@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://gmail.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data:">
+<title>Tip · Transaction Intelligence Platform</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brandmark"><span class="appicon">₹</span>Tip<span class="tagline">Transaction Intelligence Platform</span></div>
+  <div id="account" class="account" hidden>
+    <span class="dot"></span><span id="accountLabel">Gmail connected</span>
+    <button id="signout" class="link">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <section id="welcome" class="welcome">
+    <div class="tiles" id="welcomeTiles"></div>
+    <h1>Your receipts, ready for reimbursement.</h1>
+    <p class="lede">Tip finds your Zomato and Swiggy orders and Uber trips in Gmail, checks the amounts, and bundles the original invoices into one download.</p>
+    <div class="cta">
+      <button id="connect" class="btn primary large">Connect Gmail</button>
+      <button id="demo" class="btn large">Try with sample receipts</button>
+    </div>
+    <ul class="promises">
+      <li><b>Runs in your browser.</b> No server; your email never leaves this device.</li>
+      <li><b>Read-only.</b> It can't send, delete or change anything.</li>
+      <li><b>Your mail is never stored.</b> Receipts live in memory and vanish with the tab. Only your Gmail address is remembered, for one-tap sign-in; Sign out forgets it.</li>
+    </ul>
+  </section>
+
+  <section id="app" hidden>
+    <div class="toolbar">
+      <div class="segmented" id="periods" role="tablist" aria-label="Period"></div>
+      <button id="reload" class="btn ghost" title="Fetch again from Gmail">↻ Refresh</button>
+    </div>
+    <div class="progress" id="progress" hidden><div></div></div>
+    <p class="status" id="status" role="status"></p>
+
+    <section class="card summary" id="summary" aria-label="Spending summary"></section>
+
+    <div class="filters">
+      <div class="chips" id="chips" role="group" aria-label="Merchant"></div>
+      <input id="search" type="search" placeholder="Search restaurant, trip, order…" aria-label="Search receipts">
+    </div>
+
+    <div class="listhead">
+      <label class="check"><input type="checkbox" id="selectAll"> <span>Select all</span></label>
+      <span id="count" class="muted"></span>
+    </div>
+    <div id="list" class="list"></div>
+    <div id="empty" class="empty" hidden></div>
+  </section>
+</main>
+
+<div class="selbar" id="selbar" hidden>
+  <div><b id="selCount"></b> <span class="muted" id="selTotal"></span></div>
+  <div class="actions">
+    <button id="selClear" class="btn ghost">Clear</button>
+    <button id="selPrint" class="btn ghost">Print receipts</button>
+    <button id="selZip" class="btn primary">Download ZIP</button>
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<dialog id="detail" class="sheet"></dialog>
+
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

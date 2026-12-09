@@ -1,0 +1,11 @@
+{
+  "_note": "Copy to tools/redact.local.json (gitignored) and fill in your real values.",
+  "replace": {
+    "your.email@gmail.com": "user@example.com",
+    "Your Full Name": "Test User",
+    "Your First Name": "Test",
+    "Your home street": "Sample Road",
+    "1234567890": "1000000001"
+  },
+  "leak_check": ["your.email", "full name", "home street", "1234567890"]
+}
