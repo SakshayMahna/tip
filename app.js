@@ -8,7 +8,9 @@ import { parseEml, base64UrlToBytes } from './lib/mime.js';
 import { fromGmail } from './lib/gmail.js';
 import { makeZip } from './lib/zip.js';
 import { TEMPLATES, recognise } from './templates/index.js';
-import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES } from './lib/shots.js';
+import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES, SHOT_HEADER, SHOT_MARK, parseShotData, READER } from './lib/shots.js';
+import { readShot } from './lib/ocr.js';
+import { parseShot } from './lib/screens.js';
 
 // gmail.readonly reads receipts; gmail.insert only adds the payment screenshots you save (it can't send, change or delete).
 const SCOPE_READ = 'https://www.googleapis.com/auth/gmail.readonly', SCOPE_INSERT = 'https://www.googleapis.com/auth/gmail.insert';
@@ -572,7 +574,9 @@ async function loadShots(range, after, before) {
     const m = await gmail(`messages/${id}?format=full&fields=id,labelIds,internalDate,payload`);
     const email = fromGmail(m);
     const imgs = isOwnShot(email, m.labelIds ?? []) ? shotImages(email) : [];
-    state.shotCache.set(id, imgs.map((att, i) => ({ key: `${id}:${i}`, id, at: +m.internalDate, att, url: null, bad: false })));
+    const own = email.header(SHOT_HEADER) === SHOT_MARK; // filed by Tip (one image), vs sent by you
+    const data = own ? parseShotData(email.text) : null;
+    state.shotCache.set(id, imgs.map((att, i) => ({ key: `${id}:${i}`, id, at: +m.internalDate, att, url: null, bad: false, own, data })));
   });
   for (const s of state.shots) if (s.url && !ids.includes(s.id)) URL.revokeObjectURL(s.url); // deleted in Gmail
   state.shots = ids.flatMap(id => state.shotCache.get(id) ?? [])
@@ -613,9 +617,26 @@ function renderShots() {
     h('div', { class: 'shot' },
       h('button', { class: 'open', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
         s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
-        h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short' }))),
+        s.data?.fields?.amount != null
+          ? [h('span', { class: 'amt' }, inr(Math.round(s.data.fields.amount * 100))), h('span', { class: 'when' }, s.data.fields.payee ?? fmt(s.at, { day: 'numeric', month: 'short' }))]
+          : h('span', { class: 'when' }, s.data || s.readFailed ? fmt(s.at, { day: 'numeric', month: 'short' }) : 'Reading…')),
       h('button', { class: 'del', title: 'Move to Gmail Trash', 'aria-label': 'Delete screenshot', onclick: () => trashShots([s]) }, '×'))));
   if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
+  if (state.shots.some(s => !s.data && !s.bad && !s.readFailed)) readPendingShots();
+}
+
+function shotDetails(s) {
+  const f = s.data?.fields;
+  if (!f) return h('p', { class: 'muted', style: 'font-size:13px' }, s.data ? 'Tip could not recognise this screenshot (it reads Google Pay screens for now).' : s.readFailed ? 'Tip could not read this screenshot.' : 'Reading…');
+  const rows = [
+    ['Paid to', f.payee], ['Amount', f.amount != null ? inr(Math.round(f.amount * 100)) : null], ['Status', f.status],
+    ['When', f.paid_at ? fmt(f.paid_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null],
+    ['UPI ID', [f.payee_hint && `…${f.payee_hint}`, f.payee_handle].filter(Boolean).join('') || null], ['Via', [f.via, f.payee_app].filter(Boolean).join(' · ') || null],
+    ['UPI reference', f.upi_ref], ['From', [f.bank, f.account_last4 && `••${f.account_last4}`].filter(Boolean).join(' ') || null],
+  ].filter(([, v]) => v);
+  return h('div', {},
+    h('dl', { class: 'details' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    f.warnings?.length ? h('p', { class: 'muted', style: 'font-size:12px' }, `Check: ${f.warnings.join('; ')}`) : null);
 }
 
 async function openShot(s) {
@@ -627,7 +648,7 @@ async function openShot(s) {
         h('div', { class: 'muted', style: 'font-size:13px' }, `Saved ${fmt(s.at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`)),
       h('button', { class: 'close', 'aria-label': 'Close', onclick: () => d.close() }, '×')),
     h('div', { class: 'body' }, url ? h('img', { class: 'shotfull', src: url, alt: 'Payment screenshot' }) : h('p', {}, 'This attachment is not an image.'),
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'Reading the amount, payee and UPI reference from screenshots is coming next.')),
+      shotDetails(s)),
     h('div', { class: 'foot' },
       h('button', { class: 'btn ghost', onclick: () => { d.close(); trashShots([s]); } }, 'Delete'),
       h('a', { class: 'btn', href: `https://mail.google.com/mail/u/0/#all/${s.id}`, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
@@ -635,24 +656,79 @@ async function openShot(s) {
   d.showModal();
 }
 
+// Read a screenshot's details (amount, payee, time, UPI reference…). Runs in this browser; the result is
+// stored in the screenshot's Gmail note, so each image is read once. Returns null if reading failed.
+async function readScreenshot(bytes, mime) {
+  try {
+    const ocr = await readShot(bytes, mime);
+    return { v: 1, reader: READER, read_at: Date.now(), fields: parseShot(ocr), ocr };
+  } catch (e) {
+    console.warn('Could not read screenshot', e);
+    return null;
+  }
+}
+
+// File one screenshot note into the user's mailbox (gmail.insert: nothing is sent). Returns its id.
+async function fileShot({ email, bytes, mime, data, date }) {
+  email ??= state.email ?? (state.email = (await gmail('profile?fields=emailAddress')).emailAddress);
+  const raw = buildShotEmail({ email, bytes, mime, data, date });
+  const { id } = await gmail('messages?internalDateSource=dateHeader&fields=id', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw: toBase64Url(bytesToBase64(new TextEncoder().encode(raw))) }),
+  });
+  return { id, filename: raw.match(/filename="([^"]+)"/)[1] };
+}
+
+// Screenshots saved before Tip could read them (and ones you emailed yourself): read them now, in the
+// background, a couple at a time. Tip's own notes are then re-filed with the details (new note, old one
+// to Trash), so they're never read again; that needs the delete permission, else they're re-read next time.
+let readingShots = false;
+async function readPendingShots() {
+  if (readingShots) return;
+  readingShots = true;
+  try {
+    const todo = state.shots.filter(s => !s.data && !s.bad && !s.readFailed);
+    let done = 0;
+    await pool(todo, 2, async s => {
+      try {
+        await shotUrl(s);
+        if (s.bad) return;
+        s.data = await readScreenshot(s.att.data, s.att.mimeType);
+        if (!s.data) { s.readFailed = true; return; }
+        if (s.own && canDelete()) {
+          const { id } = await fileShot({ bytes: s.att.data, mime: s.att.mimeType, data: s.data, date: new Date(s.at) });
+          await gmail(`messages/${s.id}/trash?fields=id`, { method: 'POST' });
+          state.shotCache.delete(s.id);
+          Object.assign(s, { id, key: `${id}:0` });
+          state.shotCache.set(id, [s]);
+        }
+      } catch (e) { s.readFailed = true; console.warn('Could not read screenshot', e); }
+      finally {
+        setStatus(`Read ${++done} of ${todo.length} payment screenshot${todo.length === 1 ? '' : 's'}…`);
+        renderShots();
+      }
+    });
+    if (todo.length) setStatus(`Read ${todo.length} payment screenshot${todo.length === 1 ? '' : 's'}.`);
+  } finally { readingShots = false; }
+}
+
 // Save images (Uint8Array[]) to Gmail. Returns the number saved.
 async function saveShots(images) {
   if (!canSave()) throw new Error('Tip doesn\'t have permission to save screenshots yet. Tap "Allow saving" first.');
-  const email = state.email ?? (await gmail('profile?fields=emailAddress')).emailAddress;
+  const email = state.email ?? (state.email = (await gmail('profile?fields=emailAddress')).emailAddress);
   const skipped = [];
   let saved = 0;
   for (const [i, bytes] of images.entries()) {
     const mime = imageType(bytes);
     if (!mime) { skipped.push(`#${i + 1} is not an image`); continue; }
     if (bytes.length > MAX_SHOT_BYTES) { skipped.push(`#${i + 1} is over 10 MB`); continue; }
+    setStatus(`Reading screenshot ${i + 1} of ${images.length}…`);
+    const data = await readScreenshot(bytes, mime);
     setStatus(`Saving screenshot ${i + 1} of ${images.length} to Gmail…`);
-    const raw = buildShotEmail({ email, bytes, mime });
-    const { id } = await gmail('messages?internalDateSource=dateHeader&fields=id', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw: toBase64Url(bytesToBase64(new TextEncoder().encode(raw))) }),
-    });
-    const att = { filename: raw.match(/filename="([^"]+)"/)[1], mimeType: mime, size: bytes.length, id: null, data: bytes };
-    const shot = { key: `${id}:0`, id, at: Date.now(), att, url: URL.createObjectURL(new Blob([bytes], { type: mime })), bad: false };
+    const at = Date.now();
+    const { id, filename } = await fileShot({ email, bytes, mime, data, date: new Date(at) });
+    const att = { filename, mimeType: mime, size: bytes.length, id: null, data: bytes };
+    const shot = { key: `${id}:0`, id, at, att, url: URL.createObjectURL(new Blob([bytes], { type: mime })), bad: false, own: true, data };
     state.shotCache.set(id, [shot]);
     state.shots.unshift(shot);
     saved++;

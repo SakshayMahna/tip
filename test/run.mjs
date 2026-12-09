@@ -7,6 +7,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseEml } from '../lib/mime.js';
 import { recognise } from '../templates/index.js';
 
+await import('./screens.mjs'); // payment-screenshot parser (made-up fixtures, always runs)
+
 const root = new URL('../templates/', import.meta.url).pathname;
 let failures = 0, tested = 0;
 

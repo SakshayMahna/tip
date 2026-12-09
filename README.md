@@ -50,6 +50,8 @@ Proof that money left your account (a Google Pay or other UPI confirmation) is k
   The share opens Tip in Safari. Tap **Paste & save**, then iPhone's **Paste** bubble: it's saved. If Tip isn't signed in in that tab, the button reads **Paste** and you tap **Save to Gmail** on the preview to sign in (the first time, approve the save permission). Tip can't read your clipboard on its own: only when you tap Paste. If pasting doesn't work, **Choose image** picks it from Photos instead.
 - **Optional, any screen:** duplicate the Shortcut and add **Take Screenshot** at the start, then assign it to **Settings → Accessibility → Touch → Back Tap**.
 
+When a screenshot is saved, Tip reads its details in your browser (amount, payee, time, status, UPI reference; Google Pay screens for now) and stores them in the same note, so it is read only once. Screenshots saved earlier are read in the background and re-filed with their details. The reader is [Tesseract.js](vendor/tesseract/README.md), served by Tip itself: about 7 MB, downloaded the first time a screenshot is read.
+
 Only screenshots Tip filed, or that you emailed yourself from your own account, are shown. A screenshot emailed to you by someone else never is. To remove one, tap its **×** (or **Clear all**): it moves to Gmail Trash, with **Undo**.
 
 ## Test
@@ -65,13 +67,16 @@ Runs every template against its redacted samples and compares with `expected.jso
 ```
 index.html, style.css, app.js   the app
 config.js                       your Google OAuth client ID
-lib/                            email (MIME) parsing, ZIP writer, helpers
+lib/                            email (MIME) parsing, ZIP writer, payment screenshots (shots.js),
+                                screenshot reading (ocr.js) and parsing (screens.js), helpers
+vendor/tesseract/               Tesseract.js text recognition, self-hosted (Apache-2.0; see its README)
 templates/                      one folder per template: spec and code (samples and expected outputs stay private)
-test/run.mjs                    template tests
+test/run.mjs                    template tests, plus the screenshot parser tests (test/screens.mjs)
+tools/ocr-test.html             run the screenshot reader on local images (dev)
 tools/redact.py                 strip personal data from .eml samples (Python: pip install -r tools/requirements.txt)
 docs/                           decisions, research, archived drafts
 ```
 
 ## License
 
-All rights reserved; see [LICENSE](LICENSE). The code is public to read and review, but it isn't open source: copying, modifying, redistributing or using it requires written permission.
+All rights reserved; see [LICENSE](LICENSE). The code is public to read and review, but it isn't open source: copying, modifying, redistributing or using it requires written permission. Third-party code in `vendor/` keeps its own licence (Tesseract.js: Apache-2.0).

@@ -136,6 +136,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 .shot .del { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 14px; line-height: 1; display: grid; place-items: center; padding: 0; cursor: pointer; box-shadow: var(--shadow); }
 .shot .del:hover { color: var(--ink); }
 .shotgrid { padding-top: 8px; padding-right: 8px; }
+.shot .amt { font-size: 12px; font-weight: 650; }
 .shot .when { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shotempty { font-size: 13px; margin: 6px 0 0; }
 .shotfull { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 10px; border: 1px solid var(--line); background: #fff; }

@@ -8,6 +8,10 @@ for any purpose, except where the copyright holder has agreed in writing.
 Viewing the code, and forking it on GitHub as GitHub's Terms of Service permit,
 is allowed. Doing so grants no other rights.
 
+Third-party components are excluded and keep their own licences: the files in
+vendor/tesseract/ are Tesseract.js and its English model (Apache License 2.0;
+see the licence files and README.md in that folder).
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
 FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
