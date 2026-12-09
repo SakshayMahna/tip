@@ -579,8 +579,13 @@ async function loadShots(range, after, before) {
     state.shotCache.set(id, imgs.map((att, i) => ({ key: `${id}:${i}`, id, at: +m.internalDate, att, url: null, bad: false, own, data })));
   });
   for (const s of state.shots) if (s.url && !ids.includes(s.id)) URL.revokeObjectURL(s.url); // deleted in Gmail
-  state.shots = ids.flatMap(id => state.shotCache.get(id) ?? [])
-    .filter(s => s.at >= range.since && s.at < range.until).sort((a, b) => b.at - a.at);
+  // If a re-file was interrupted (new note saved, old one not yet trashed), show the copy with details.
+  const best = new Map();
+  for (const s of ids.flatMap(id => state.shotCache.get(id) ?? [])) {
+    const k = s.own ? `${s.at}|${s.att.size}` : s.key;
+    if (!best.has(k) || (s.data && !best.get(k).data)) best.set(k, s);
+  }
+  state.shots = [...best.values()].filter(s => s.at >= range.since && s.at < range.until).sort((a, b) => b.at - a.at);
 }
 
 // Download image bytes (once), check they really are an image, and make a preview URL.
@@ -722,13 +727,13 @@ async function saveShots(images) {
     const mime = imageType(bytes);
     if (!mime) { skipped.push(`#${i + 1} is not an image`); continue; }
     if (bytes.length > MAX_SHOT_BYTES) { skipped.push(`#${i + 1} is over 10 MB`); continue; }
-    setStatus(`Reading screenshot ${i + 1} of ${images.length}…`);
-    const data = await readScreenshot(bytes, mime);
+    // Saved as is, straight away; the details are read later in the Payment screenshots strip
+    // (readPendingShots), which re-files the note with them.
     setStatus(`Saving screenshot ${i + 1} of ${images.length} to Gmail…`);
     const at = Date.now();
-    const { id, filename } = await fileShot({ email, bytes, mime, data, date: new Date(at) });
+    const { id, filename } = await fileShot({ email, bytes, mime, data: null, date: new Date(at) });
     const att = { filename, mimeType: mime, size: bytes.length, id: null, data: bytes };
-    const shot = { key: `${id}:0`, id, at, att, url: URL.createObjectURL(new Blob([bytes], { type: mime })), bad: false, own: true, data };
+    const shot = { key: `${id}:0`, id, at, att, url: URL.createObjectURL(new Blob([bytes], { type: mime })), bad: false, own: true, data: null };
     state.shotCache.set(id, [shot]);
     state.shots.unshift(shot);
     saved++;
