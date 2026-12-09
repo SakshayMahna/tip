@@ -5,8 +5,11 @@ import { parseEml, base64UrlToBytes } from './lib/mime.js';
 import { fromGmail } from './lib/gmail.js';
 import { makeZip } from './lib/zip.js';
 import { TEMPLATES, recognise } from './templates/index.js';
+import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES } from './lib/shots.js';
 
-const SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+// gmail.readonly reads receipts; gmail.insert only adds the payment screenshots you save (it can't send, change or delete).
+const SCOPE_READ = 'https://www.googleapis.com/auth/gmail.readonly', SCOPE_INSERT = 'https://www.googleapis.com/auth/gmail.insert';
+const SCOPE = `${SCOPE_READ} ${SCOPE_INSERT}`;
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const DAY = 86400000, IST = 330 * 60000, BUFFER_DAYS = 2;
 const PARALLEL = 6; // concurrent Gmail requests (more triggers Gmail's per-user concurrency limit)
@@ -15,7 +18,8 @@ const ROLE_LABEL = { tax_invoice: 'Tax invoice', supporting: 'Order summary', re
 const PAYMENT_LABEL = { digital_unknown: 'Paid online (via Zomato)', off_platform: 'Paid to driver (cash or UPI)' };
 
 // cache: Gmail message id -> receipt or null (not a receipt). Memory only; gone when the tab closes.
-const state = { token: null, tokenExp: 0, period: '30', range: null, receipts: [], selected: new Set(), merchant: 'all', q: '', cache: new Map() };
+// shots: payment screenshots saved in Gmail (shotCache: message id -> screenshots in it). Memory only.
+const state = { token: null, tokenExp: 0, scopes: '', email: null, period: '30', range: null, receipts: [], selected: new Set(), merchant: 'all', q: '', cache: new Map(), shots: [], shotCache: new Map() };
 const $ = id => document.getElementById(id);
 const dark = matchMedia('(prefers-color-scheme: dark)');
 
@@ -73,10 +77,11 @@ function savedToken() {
   sessionStorage.removeItem(TOKEN_KEY);
   return null;
 }
-function setToken(token, expiresIn) {
+function setToken(token, expiresIn, scopes = '') {
   state.token = token;
   state.tokenExp = token ? Date.now() + expiresIn * 1000 : 0;
-  if (token) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, exp: state.tokenExp }));
+  state.scopes = token ? scopes : '';
+  if (token) sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, exp: state.tokenExp, scopes }));
   else sessionStorage.removeItem(TOKEN_KEY);
 }
 
@@ -88,7 +93,8 @@ function signIn() {
       client_id: CLIENT_ID, scope: SCOPE, ...(hint && { login_hint: hint }),
       callback: r => {
         if (r.error) return reject(new Error(r.error_description || r.error));
-        setToken(r.access_token, +r.expires_in || 3600);
+        setToken(r.access_token, +r.expires_in || 3600, r.scope ?? '');
+        if (!canRead()) return reject(new Error('Tip needs permission to read your Gmail to find receipts.'));
         resolve(r.access_token);
       },
       error_callback: e => reject(new Error(e.type === 'popup_closed' ? 'Sign-in was cancelled.' : e.message || e.type)),
@@ -96,10 +102,14 @@ function signIn() {
   });
 }
 
+const canRead = () => state.scopes.split(' ').includes(SCOPE_READ);
+const canSave = () => state.scopes.split(' ').includes(SCOPE_INSERT);
+
 // Show which Gmail account is connected, and remember it as the next sign-in hint.
 async function showAccount() {
   try {
     const { emailAddress } = await gmail('profile?fields=emailAddress');
+    state.email = emailAddress;
     localStorage.setItem(HINT_KEY, emailAddress);
     $('accountLabel').textContent = emailAddress;
   } catch {}
@@ -107,17 +117,20 @@ async function showAccount() {
 
 // Gmail's per-user quota is per minute: on a rate limit, all parallel requests pause together (up to a minute).
 let pauseUntil = 0;
-async function gmail(path) {
+async function gmail(path, init = {}) {
   for (let attempt = 0; ; attempt++) {
     while (Date.now() < pauseUntil) await new Promise(r => setTimeout(r, pauseUntil - Date.now()));
     if (state.token && Date.now() > state.tokenExp - 30000) setToken(null);
     if (!state.token) throw new Error('Your Google session expired. Press Refresh to continue.');
-    const res = await fetch(`${API}/${path}`, { headers: { Authorization: `Bearer ${state.token}` } });
+    const res = await fetch(`${API}/${path}`, { ...init, headers: { Authorization: `Bearer ${state.token}`, ...init.headers } });
     if (res.status === 401) { setToken(null); throw new Error('Your Google session expired. Press Refresh to continue.'); }
     if (res.ok) return res.json();
     // Gmail signals rate limits as 429, or as 403 with reason rateLimitExceeded / userRateLimitExceeded.
     const err = await res.json().catch(() => ({}));
     const reason = err.error?.errors?.[0]?.reason ?? err.error?.status ?? '';
+    if (res.status === 403 && /insufficient/i.test(`${reason} ${err.error?.message ?? ''}`)) {
+      throw new Error('Tip doesn\'t have that Gmail permission yet. Use "Allow saving" or Refresh to approve it.');
+    }
     const limited = res.status === 429 || res.status >= 500 || /rate ?limit|concurrent/i.test(`${reason} ${err.error?.message ?? ''}`);
     if (limited && attempt < 10) {
       const wait = Math.min(60000, 1000 * 2 ** attempt);
@@ -251,8 +264,11 @@ async function load() {
     setProgress(null);
     const receipts = state.receipts;
     const skipped = ids.length - receipts.length;
+    setStatus('Looking for payment screenshots…');
+    await loadShots(range, after, before);
     setStatus(`Checked ${ids.length} email${ids.length === 1 ? '' : 's'} · ${receipts.length} receipt${receipts.length === 1 ? '' : 's'}` +
-      (skipped ? ` · ${skipped} skipped (promotions or outside the period)` : ''));
+      (skipped ? ` · ${skipped} skipped (promotions or outside the period)` : '') +
+      (state.shots.length ? ` · ${state.shots.length} payment screenshot${state.shots.length === 1 ? '' : 's'}` : ''));
     render();
   } catch (e) {
     setProgress(null);
@@ -271,6 +287,7 @@ function render() {
   renderChips();
   renderList();
   renderSelection();
+  renderShots();
 }
 
 function renderPeriods() {
@@ -540,6 +557,125 @@ function openDetail(r) {
   d.showModal();
 }
 
+// ---------- payment screenshots (stored in your Gmail as notes to yourself) ----------
+async function loadShots(range, after, before) {
+  const ids = await listIds(`${SHOT_QUERY} after:${after} before:${before}`);
+  await pool(ids.filter(id => !state.shotCache.has(id)), PARALLEL, async id => {
+    const m = await gmail(`messages/${id}?format=full&fields=id,labelIds,internalDate,payload`);
+    const email = fromGmail(m);
+    const imgs = isOwnShot(email, m.labelIds ?? []) ? shotImages(email) : [];
+    state.shotCache.set(id, imgs.map((att, i) => ({ key: `${id}:${i}`, id, at: +m.internalDate, att, url: null, bad: false })));
+  });
+  for (const s of state.shots) if (s.url && !ids.includes(s.id)) URL.revokeObjectURL(s.url); // deleted in Gmail
+  state.shots = ids.flatMap(id => state.shotCache.get(id) ?? [])
+    .filter(s => s.at >= range.since && s.at < range.until).sort((a, b) => b.at - a.at);
+}
+
+// Download image bytes (once), check they really are an image, and make a preview URL.
+async function shotUrl(s) {
+  if (s.url || s.bad) return s.url;
+  const bytes = await attachmentData(s, s.att);
+  const type = imageType(bytes);
+  if (!type) { s.bad = true; return null; }
+  s.att.mimeType = type;
+  return (s.url = URL.createObjectURL(new Blob([bytes], { type })));
+}
+
+let thumbsRunning = false;
+async function loadThumbs() {
+  if (thumbsRunning) return;
+  thumbsRunning = true;
+  try {
+    await pool(state.shots.filter(s => !s.url && !s.bad), PARALLEL, async s => { await shotUrl(s).catch(() => {}); renderShots(); });
+  } finally { thumbsRunning = false; }
+}
+
+function renderShots() {
+  const sec = $('shotsSection');
+  sec.hidden = state.demo || !state.range;
+  if (sec.hidden) return;
+  const n = state.shots.length;
+  $('shotCount').textContent = n ? `· ${n}` : '';
+  $('shotZip').hidden = n === 0;
+  $('shotAdd').textContent = canSave() ? '+ Add screenshots' : 'Allow saving screenshots';
+  $('shotEmpty').hidden = n > 0;
+  $('shotEmpty').textContent = `No payment screenshots for ${PERIODS[state.period].toLowerCase()}. Add them here, or share them from your phone.`;
+  $('shotGrid').replaceChildren(...state.shots.map(s =>
+    h('button', { class: 'shot', title: 'Open screenshot', onclick: () => openShot(s) },
+      s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
+      h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })))));
+  if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
+}
+
+async function openShot(s) {
+  const d = $('detail');
+  const url = await shotUrl(s).catch(e => { alert(e.message); return null; });
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
+      h('div', {}, h('div', { style: 'font-weight:650' }, 'Payment screenshot'),
+        h('div', { class: 'muted', style: 'font-size:13px' }, `Saved ${fmt(s.at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`)),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: () => d.close() }, '×')),
+    h('div', { class: 'body' }, url ? h('img', { class: 'shotfull', src: url, alt: 'Payment screenshot' }) : h('p', {}, 'This attachment is not an image.'),
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'Reading the amount, payee and UPI reference from screenshots is coming next. To remove it, delete the email in Gmail.')),
+    h('div', { class: 'foot' },
+      h('a', { class: 'btn', href: `https://mail.google.com/mail/u/0/#all/${s.id}`, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
+      url ? h('button', { class: 'btn primary', onclick: () => download(s.att.filename, s.att.data, s.att.mimeType) }, 'Download') : null));
+  d.showModal();
+}
+
+// Save images (Uint8Array[]) to Gmail. Returns the number saved.
+async function saveShots(images) {
+  if (!canSave()) throw new Error('Tip doesn\'t have permission to save screenshots yet. Tap "Allow saving screenshots" first.');
+  const email = state.email ?? (await gmail('profile?fields=emailAddress')).emailAddress;
+  const skipped = [];
+  let saved = 0;
+  for (const [i, bytes] of images.entries()) {
+    const mime = imageType(bytes);
+    if (!mime) { skipped.push(`#${i + 1} is not an image`); continue; }
+    if (bytes.length > MAX_SHOT_BYTES) { skipped.push(`#${i + 1} is over 10 MB`); continue; }
+    setStatus(`Saving screenshot ${i + 1} of ${images.length} to Gmail…`);
+    const raw = buildShotEmail({ email, bytes, mime });
+    const { id } = await gmail('messages?internalDateSource=dateHeader&fields=id', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raw: toBase64Url(bytesToBase64(new TextEncoder().encode(raw))) }),
+    });
+    const att = { filename: raw.match(/filename="([^"]+)"/)[1], mimeType: mime, size: bytes.length, id: null, data: bytes };
+    const shot = { key: `${id}:0`, id, at: Date.now(), att, url: URL.createObjectURL(new Blob([bytes], { type: mime })), bad: false };
+    state.shotCache.set(id, [shot]);
+    state.shots.unshift(shot);
+    saved++;
+    renderShots();
+  }
+  setStatus(`Saved ${saved} screenshot${saved === 1 ? '' : 's'} to Gmail${skipped.length ? ` · skipped: ${skipped.join(', ')}` : ''}.`);
+  return saved;
+}
+
+async function downloadShots() {
+  try {
+    let done = 0;
+    await pool(state.shots, PARALLEL, async s => { await shotUrl(s); setStatus(`Preparing download ${++done} of ${state.shots.length}…`); });
+    const ok = state.shots.filter(s => !s.bad).sort((a, b) => a.at - b.at);
+    if (!ok.length) throw new Error('None of these attachments is a readable image.');
+    const files = ok.map((s, i) => ({ name: `payment-screenshots/${dayKey(s.at)}_${String(i + 1).padStart(3, '0')}_${s.att.filename}`, data: s.att.data }));
+    download(`payment-screenshots_${dayKey(ok[0].at)}_to_${dayKey(ok.at(-1).at)}.zip`, makeZip(files), 'application/zip');
+    setStatus(`Downloaded ${ok.length} payment screenshot${ok.length === 1 ? '' : 's'}.`);
+  } catch (e) { setStatus(e.message); alert(e.message); }
+}
+
+// "Add screenshots": first time, ask Google for the save permission (needs a tap, so it's its own step).
+$('shotAdd').onclick = async () => {
+  if (canSave()) return $('shotInput').click();
+  try { await signIn(); renderShots(); } catch (e) { setStatus(e.message); }
+};
+$('shotInput').onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  try { await saveShots(await Promise.all(files.map(async f => new Uint8Array(await f.arrayBuffer())))); }
+  catch (err) { setStatus(err.message); alert(err.message); }
+};
+$('shotZip').onclick = downloadShots;
+
 // ---------- wiring ----------
 $('welcomeTiles').replaceChildren(...TEMPLATES.map(t => logo(t, 'lg')));
 $('connect').onclick = connect;
@@ -554,6 +690,8 @@ $('signout').onclick = () => {
     setToken(null);
     localStorage.removeItem(HINT_KEY);
     state.cache = new Map();
+    for (const s of state.shots) if (s.url) URL.revokeObjectURL(s.url);
+    Object.assign(state, { shots: [], shotCache: new Map(), email: null });
   }
   Object.assign(state, { demo: false, receipts: [], selected: new Set() });
   $('app').hidden = true; $('account').hidden = true; $('welcome').hidden = false; $('selbar').hidden = true;
@@ -568,7 +706,7 @@ function greet() {
 }
 const resumed = savedToken();
 if (resumed) {
-  Object.assign(state, { token: resumed.token, tokenExp: resumed.exp });
+  Object.assign(state, { token: resumed.token, tokenExp: resumed.exp, scopes: resumed.scopes ?? '' });
   showApp();
   load();
 } else greet();

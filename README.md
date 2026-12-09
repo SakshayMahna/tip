@@ -4,7 +4,7 @@
 
 A small browser app that finds receipts in your Gmail (Zomato and Swiggy orders, Uber trips, …) and lists them with their original invoices.
 
-- **Private:** runs entirely in your browser. Gmail is read with a read-only token; there is no server. The token (valid 1 hour) is kept in the tab's sessionStorage so a reload stays signed in; only the Gmail address is kept in localStorage for one-tap sign-in. Mail and receipts are never stored. Sign out clears both.
+- **Private:** runs entirely in your browser. Tip reads Gmail and never sends, deletes or edits mail; there is no server. The only thing it writes is a payment screenshot you choose to save, inserted into your own mailbox as a note to yourself (`gmail.insert`: nothing is sent, and it skips the inbox). The token (valid 1 hour) is kept in the tab's sessionStorage so a reload stays signed in; only the Gmail address is kept in localStorage for one-tap sign-in. Mail and receipts are never stored. Sign out clears both.
 - **Templates:** each kind of receipt is one folder in [`templates/`](templates/). Adding a merchant = adding a folder.
 - **Bulk download:** select receipts → one ZIP with the original invoices, the original emails and a `summary.csv`; or print all selected Uber receipts as one PDF.
 - **Try it without Gmail:** "Try with sample receipts" loads the redacted samples, on a machine that has them. Samples are private and not in this repository, so the button is hidden elsewhere.
@@ -20,7 +20,7 @@ A small browser app that finds receipts in your Gmail (Zomato and Swiggy orders,
 1. [Google Cloud console](https://console.cloud.google.com/) → create a project.
 2. **APIs & Services → Library → Gmail API → Enable.**
 3. **Google Auth Platform** (OAuth consent screen): User type *External*, app name *Tip*.
-   - *Data access:* add scope `https://www.googleapis.com/auth/gmail.readonly`
+   - *Data access:* add scopes `https://www.googleapis.com/auth/gmail.readonly` and `https://www.googleapis.com/auth/gmail.insert` (the second is only used to save payment screenshots)
    - *Audience:* keep **Testing**, add your Gmail address as a test user.
 4. **Clients → Create client → Web application.** Authorized JavaScript origins:
    - `http://localhost:8000` (local)

@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="format-detection" content="telephone=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://gmail.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://gmail.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:">
 <title>Tip · Transaction Intelligence Platform</title>
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -37,7 +37,7 @@
     </div>
     <ul class="promises">
       <li><b>Runs in your browser.</b> No server; your email never leaves this device.</li>
-      <li><b>Read-only.</b> It can't send, delete or change anything.</li>
+      <li><b>Never changes your mail.</b> It can't send, delete or edit anything. The one thing it adds: payment screenshots you choose to save, filed as notes to yourself.</li>
       <li><b>Your mail is never stored.</b> Receipts live in memory and vanish with the tab. Only your Gmail address is remembered, for one-tap sign-in; Sign out forgets it.</li>
     </ul>
   </section>
@@ -63,6 +63,16 @@
     </div>
     <div id="list" class="list"></div>
     <div id="empty" class="empty" hidden></div>
+
+    <section class="shots" id="shotsSection" aria-label="Payment screenshots" hidden>
+      <div class="shotshead">
+        <h3>Payment screenshots <span id="shotCount" class="muted"></span></h3>
+        <div class="actions"><button id="shotZip" class="btn ghost" hidden>Download all</button><button id="shotAdd" class="btn">+ Add screenshots</button></div>
+      </div>
+      <input type="file" id="shotInput" accept="image/*" multiple hidden>
+      <div id="shotGrid" class="shotgrid"></div>
+      <p id="shotEmpty" class="muted shotempty"></p>
+    </section>
   </section>
 </main>
 

@@ -122,6 +122,19 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 .badge.warn { color: var(--warn); background: var(--warn-bg); }
 .empty { text-align: center; padding: 48px 16px; color: var(--ink-2); }
 
+/* payment screenshots */
+.shots { margin-top: 28px; }
+.shotshead { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.shotshead h3 { margin: 0; font-size: 16px; }
+.shotshead .actions { display: flex; gap: 8px; }
+.shotgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+.shot { display: flex; flex-direction: column; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; }
+.shot img, .shot .ph { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 8px; background: var(--surface-2); display: grid; place-items: center; color: var(--ink-3); font-size: 12px; }
+.shot .when { font-size: 12px; color: var(--ink-2); }
+.shotempty { font-size: 14px; margin: 4px 0 0; }
+.shotfull { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 10px; border: 1px solid var(--line); }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }
+
 /* selection bar */
 .selbar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(840px, calc(100% - 24px)); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px 12px 18px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 40px rgb(0 0 0 / .15); z-index: 10; }
 .selbar .actions { display: flex; gap: 8px; }
