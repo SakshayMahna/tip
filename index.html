@@ -37,7 +37,7 @@
     </div>
     <ul class="promises">
       <li><b>Runs in your browser.</b> No server; your email never leaves this device.</li>
-      <li><b>Never changes your mail.</b> It can't send, delete or edit anything. The one thing it adds: payment screenshots you choose to save, filed as notes to yourself.</li>
+      <li><b>Never changes your mail.</b> It can't send, delete or edit anything. The only mail it touches: payment screenshots you choose to save, filed as notes to yourself, and moved to Trash if you delete them in Tip.</li>
       <li><b>Your mail is never stored.</b> Receipts live in memory and vanish with the tab. Only your Gmail address is remembered, for one-tap sign-in; Sign out forgets it.</li>
     </ul>
   </section>
@@ -55,7 +55,7 @@
     <section class="card shots" id="shotsSection" aria-label="Payment screenshots" hidden>
       <div class="shotshead">
         <h3>Payment screenshots <span id="shotCount" class="muted"></span></h3>
-        <div class="actions"><button id="shotZip" class="btn ghost small" hidden>Download all</button><button id="shotAdd" class="btn small">+ Add</button></div>
+        <div class="actions"><button id="shotClear" class="btn ghost small" hidden>Clear all</button><button id="shotZip" class="btn ghost small" hidden>Download all</button><button id="shotAdd" class="btn small">+ Add</button></div>
       </div>
       <input type="file" id="shotInput" accept="image/*" multiple hidden>
       <div id="shotGrid" class="shotgrid"></div>

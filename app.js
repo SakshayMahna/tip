@@ -10,6 +10,8 @@ import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotI
 // gmail.readonly reads receipts; gmail.insert only adds the payment screenshots you save (it can't send, change or delete).
 const SCOPE_READ = 'https://www.googleapis.com/auth/gmail.readonly', SCOPE_INSERT = 'https://www.googleapis.com/auth/gmail.insert';
 const SCOPE = `${SCOPE_READ} ${SCOPE_INSERT}`;
+// Asked for only when the user first deletes a screenshot; used only to move Tip's own screenshot notes to Trash.
+const SCOPE_MODIFY = 'https://www.googleapis.com/auth/gmail.modify';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const DAY = 86400000, IST = 330 * 60000, BUFFER_DAYS = 2;
 const PARALLEL = 6; // concurrent Gmail requests (more triggers Gmail's per-user concurrency limit)
@@ -85,12 +87,12 @@ function setToken(token, expiresIn, scopes = '') {
   else sessionStorage.removeItem(TOKEN_KEY);
 }
 
-function signIn() {
+function signIn(scope = SCOPE) {
   return new Promise((resolve, reject) => {
     if (!window.google?.accounts?.oauth2) return reject(new Error('Google sign-in did not load. Check your connection and reload.'));
     const hint = savedHint();
     google.accounts.oauth2.initTokenClient({
-      client_id: CLIENT_ID, scope: SCOPE, ...(hint && { login_hint: hint }),
+      client_id: CLIENT_ID, scope, ...(hint && { login_hint: hint }),
       callback: r => {
         if (r.error) return reject(new Error(r.error_description || r.error));
         setToken(r.access_token, +r.expires_in || 3600, r.scope ?? '');
@@ -104,6 +106,7 @@ function signIn() {
 
 const canRead = () => state.scopes.split(' ').includes(SCOPE_READ);
 const canSave = () => state.scopes.split(' ').includes(SCOPE_INSERT);
+const canDelete = () => state.scopes.split(' ').includes(SCOPE_MODIFY);
 
 // Show which Gmail account is connected, and remember it as the next sign-in hint.
 async function showAccount() {
@@ -600,10 +603,13 @@ function renderShots() {
   $('shotAdd').textContent = canSave() ? '+ Add' : 'Allow saving';
   $('shotEmpty').hidden = n > 0;
   $('shotEmpty').textContent = `None for ${PERIODS[state.period].toLowerCase()}. Tap + Add, or share one from Google Pay on your phone.`;
+  $('shotClear').hidden = n === 0;
   $('shotGrid').replaceChildren(...state.shots.map(s =>
-    h('button', { class: 'shot', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
-      s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
-      h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short' })))));
+    h('div', { class: 'shot' },
+      h('button', { class: 'open', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
+        s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
+        h('span', { class: 'when' }, fmt(s.at, { day: 'numeric', month: 'short' }))),
+      h('button', { class: 'del', title: 'Move to Gmail Trash', 'aria-label': 'Delete screenshot', onclick: () => trashShots([s]) }, '×'))));
   if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
 }
 
@@ -616,8 +622,9 @@ async function openShot(s) {
         h('div', { class: 'muted', style: 'font-size:13px' }, `Saved ${fmt(s.at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`)),
       h('button', { class: 'close', 'aria-label': 'Close', onclick: () => d.close() }, '×')),
     h('div', { class: 'body' }, url ? h('img', { class: 'shotfull', src: url, alt: 'Payment screenshot' }) : h('p', {}, 'This attachment is not an image.'),
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'Reading the amount, payee and UPI reference from screenshots is coming next. To remove it, delete the email in Gmail.')),
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'Reading the amount, payee and UPI reference from screenshots is coming next.')),
     h('div', { class: 'foot' },
+      h('button', { class: 'btn ghost', onclick: () => { d.close(); trashShots([s]); } }, 'Delete'),
       h('a', { class: 'btn', href: `https://mail.google.com/mail/u/0/#all/${s.id}`, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
       url ? h('button', { class: 'btn primary', onclick: () => download(s.att.filename, s.att.data, s.att.mimeType) }, 'Download') : null));
   d.showModal();
@@ -650,6 +657,36 @@ async function saveShots(images) {
   return saved;
 }
 
+// Delete = move the screenshot's email to Gmail Trash (recoverable for 30 days; Undo offered).
+// Only ever called with shots from state.shots, which passed isOwnShot: Tip never trashes other mail.
+async function trashShots(shots) {
+  try {
+    if (!canDelete()) await signIn(`${SCOPE} ${SCOPE_MODIFY}`); // first time: must start inside the tap
+    if (!canDelete()) throw new Error('Deleting needs the extra Gmail permission. Nothing was deleted.');
+    const ids = [...new Set(shots.map(s => s.id))];
+    const alsoGoes = state.shots.filter(s => ids.includes(s.id) && !shots.includes(s)).length;
+    const n = shots.length + alsoGoes;
+    if ((shots.length > 1 || alsoGoes) && !confirm(`Move ${n} screenshot${n === 1 ? '' : 's'} to Gmail Trash?${alsoGoes ? ` ${alsoGoes} other image${alsoGoes === 1 ? ' is' : 's are'} in the same email and will go too.` : ''}`)) return;
+    let done = 0;
+    await pool(ids, PARALLEL, async id => {
+      await gmail(`messages/${id}/trash?fields=id`, { method: 'POST' });
+      for (const s of state.shotCache.get(id) ?? []) if (s.url) URL.revokeObjectURL(s.url);
+      state.shotCache.delete(id);
+      state.shots = state.shots.filter(s => s.id !== id);
+      done++;
+      renderShots();
+    });
+    const undo = h('button', { class: 'link', onclick: async () => {
+      try {
+        setStatus('Restoring…');
+        await pool(ids, PARALLEL, id => gmail(`messages/${id}/untrash?fields=id`, { method: 'POST' }));
+        await load();
+      } catch (e) { setStatus(e.message); }
+    } }, 'Undo');
+    $('status').replaceChildren(`Moved ${n} screenshot${n === 1 ? '' : 's'} to Gmail Trash. `, undo);
+  } catch (e) { setStatus(e.message); alert(e.message); }
+}
+
 async function downloadShots() {
   try {
     let done = 0;
@@ -675,6 +712,7 @@ $('shotInput').onchange = async e => {
   catch (err) { setStatus(err.message); alert(err.message); }
 };
 $('shotZip').onclick = downloadShots;
+$('shotClear').onclick = () => trashShots([...state.shots]);
 
 // ---------- wiring ----------
 $('welcomeTiles').replaceChildren(...TEMPLATES.map(t => logo(t, 'lg')));
