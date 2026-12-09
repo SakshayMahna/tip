@@ -122,37 +122,24 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); c
 .badge.warn { color: var(--warn); background: var(--warn-bg); }
 .empty { text-align: center; padding: 48px 16px; color: var(--ink-2); }
 
-/* payment screenshots */
-.shots { padding: 12px 14px; margin-bottom: 16px; }
-.shotshead { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.shotshead h3 { margin: 0; font-size: 14px; font-weight: 650; }
+/* payment screenshots: no strip; a banner only when something isn't linked */
 .btn.small { padding: 5px 10px; font-size: 13px; }
-.shotshead .actions { display: flex; gap: 8px; }
-.shotgrid { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; padding: 2px 0 4px; margin-top: 10px; -webkit-overflow-scrolling: touch; }
-.shotgrid:empty { display: none; }
-.shot { position: relative; flex: 0 0 76px; scroll-snap-align: start; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; }
-.shot img, .shot .ph { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 8px; background: #fff; display: grid; place-items: center; color: var(--ink-3); font-size: 12px; }
-.shot .open { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
-.shot .del { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 14px; line-height: 1; display: grid; place-items: center; padding: 0; cursor: pointer; box-shadow: var(--shadow); }
-.shot .del:hover { color: var(--ink); }
-.shotgrid { padding-top: 8px; padding-right: 8px; }
+#shotAdd { margin-left: auto; }
+.shotbanner { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 16px; border: 1px solid #d97706; border-radius: 12px; background: var(--surface); font-size: 14px; }
+.shotbanner[hidden] { display: none; }
 .row .badges { display: flex; gap: 4px; justify-content: flex-end; }
 .badge.proof { cursor: help; }
-.shot.likely { border-color: #d97706; }
-.shot.matched, .shot.confirmed { border-color: #0e7c5a; }
 .proof-card.confirmed { border-color: #0e7c5a; }
 .proof-open { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.proof-open img, .proof-open .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; }
-.proof-actions { display: flex; gap: 8px; justify-content: flex-end; width: 100%; }
+.proof-open img, .proof-open .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; display: grid; place-items: center; color: var(--ink-3); font-size: 12px; }
+.proof-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; width: 100%; }
 .proof-actions:empty { display: none; }
+.proof-actions select { max-width: 100%; }
 .account .link + .link { margin-left: 10px; }
-.proof-card { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; flex-direction: column; }
+.proof-card, .review-item { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px; margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; flex-direction: column; }
 .proof-card.likely { border-color: #d97706; }
 .proof-card img, .proof-card .ph { width: 54px; aspect-ratio: 9 / 16; object-fit: cover; object-position: top; border-radius: 6px; background: #fff; flex: none; }
-.proof-card .reasons { display: block; font-size: 12px; margin-top: 4px; }
-.shot .amt { font-size: 12px; font-weight: 650; }
-.shot .when { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shotempty { font-size: 13px; margin: 6px 0 0; }
+.proof-card .reasons, .review-item .reasons { display: block; font-size: 12px; margin-top: 4px; }
 .shotfull { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
 a.btn { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }
 

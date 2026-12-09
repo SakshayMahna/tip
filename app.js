@@ -280,7 +280,9 @@ async function load() {
     setStatus(`Checked ${ids.length} email${ids.length === 1 ? '' : 's'} · ${receipts.length} receipt${receipts.length === 1 ? '' : 's'}` +
       (skipped ? ` · ${skipped} skipped (promotions or outside the period)` : '') +
       (state.shots.length ? ` · ${state.shots.length} payment screenshot${state.shots.length === 1 ? '' : 's'}` : ''));
-    render();
+    render(); // links screenshots to receipts; the banner says if any need you
+    const linked = state.shots.filter(s => shotState(s) === 'linked').length;
+    if (linked) $('status').append(` · ${linked} linked to receipts (📎)`);
   } catch (e) {
     setProgress(null);
     setStatus(e.message);
@@ -293,12 +295,78 @@ const visible = () => state.receipts.filter(r =>
   (!state.q || `${r.template.merchant} ${r.record.title} ${r.record.subtitle ?? ''} ${r.record.order_id ?? ''}`.toLowerCase().includes(state.q)));
 
 // Screenshot ↔ receipt matches, recomputed whenever receipts or screenshot details change (cheap).
+// A screenshot's link lives in its Gmail note (data.link), so it's decided once:
+//   { status: 'linked', by: 'model' | 'you', receipt (Gmail id), merchant, title, amount_paise, confidence, reasons }
+//   { status: 'none', by }   no receipt (a shop, a person…): stop looking
+//   absent                   not settled yet: the model tries again on each load
+// Receipts load before screenshots, so linking happens as the screenshots arrive.
 const NO_MATCHES = { byShot: new Map(), byReceipt: new Map() };
+const LINK_AFTER_DAYS = 3; // a payment still without a receipt after this is marked "no receipt"
 let matches = NO_MATCHES;
 function updateMatches() {
-  matches = state.demo ? NO_MATCHES : matchAll(
-    state.shots.map(s => ({ key: s.key, fields: s.data?.fields, decisions: s.data?.decisions })),
-    state.receipts.map(r => ({ id: r.id, merchant: r.template.merchant, record: r.record })));
+  if (state.demo) { matches = NO_MATCHES; return; }
+  const byShot = new Map(), byReceipt = new Map();
+  const present = new Set(state.receipts.map(r => r.id));
+  // 1. Stored links are final (made at an earlier load, or by you).
+  for (const s of state.shots) {
+    const l = s.data?.link;
+    if (l?.status !== 'linked' || !present.has(l.receipt) || byReceipt.has(l.receipt)) continue;
+    const m = { shotKey: s.key, receiptId: l.receipt, score: l.confidence ?? 1, level: l.by === 'you' ? 'confirmed' : 'matched', reasons: l.reasons ?? [] };
+    byShot.set(s.key, m);
+    byReceipt.set(l.receipt, m);
+  }
+  // 2. The model, only for screenshots not settled yet, against receipts not already taken.
+  const open = state.shots.filter(s => s.data?.fields && !s.data.link);
+  const fresh = matchAll(open.map(s => ({ key: s.key, fields: s.data.fields, decisions: s.data.decisions })),
+    state.receipts.filter(r => !byReceipt.has(r.id)).map(r => ({ id: r.id, merchant: r.template.merchant, record: r.record })));
+  for (const [k, m] of fresh.byShot) { byShot.set(k, m); byReceipt.set(m.receiptId, m); }
+  matches = { byShot, byReceipt };
+}
+
+// Where a screenshot stands: reading | unreadable | linked | none | pending (needs you: no confident match yet).
+function shotState(s) {
+  if (!s.data) return s.readFailed || s.bad ? 'unreadable' : 'reading';
+  if (s.data.link?.status === 'linked' || attached(matches.byShot.get(s.key))) return 'linked';
+  if (s.data.link?.status === 'none') return 'none';
+  return 'pending';
+}
+
+const linkTo = (r, m, by) => ({
+  status: 'linked', by, receipt: r.id, merchant: r.template.merchant, title: r.record.title, amount_paise: r.record.amount_paise,
+  confidence: by === 'you' ? 1 : Math.round(m.score * 1000) / 1000, reasons: by === 'you' ? ['you linked this'] : m.reasons, at: Date.now(),
+});
+
+// The link a screenshot's note should carry now (null: not settled yet, keep trying).
+function desiredLink(s) {
+  const l = s.data?.link;
+  if (l) return l;
+  const m = matches.byShot.get(s.key);
+  if (m?.level === 'matched') return linkTo(state.receipts.find(r => r.id === m.receiptId), m, 'model');
+  // "No receipt" only once Tip has seen the receipts on both sides of the payment (not at the period's edge).
+  const paid = s.data?.fields?.paid_at ?? s.at, { since, until } = state.range ?? {};
+  const seen = since != null && paid - since > DAY && until - paid > DAY;
+  if (!m && seen && Date.now() - paid > LINK_AFTER_DAYS * DAY) return { status: 'none', by: 'model', at: Date.now() };
+  return null;
+}
+
+// Save new details and links into the notes: one re-file per screenshot, only when something changed.
+let persisting = false;
+async function persistLinks() {
+  if (persisting || readingShots || state.demo || !canDelete()) return;
+  const todo = state.shots.filter(s => s.own && s.data && !s.saveFailed && (s.dirty || (!s.data.link && desiredLink(s))));
+  if (!todo.length) return;
+  persisting = true;
+  try {
+    await pool(todo, 2, async s => {
+      try {
+        const link = desiredLink(s);
+        await shotUrl(s);
+        await refileShot(s, link ? { ...s.data, link } : s.data);
+        s.dirty = false;
+      } catch (e) { s.saveFailed = true; console.warn('Could not save screenshot link', e); } // retried next session
+    });
+  } finally { persisting = false; }
+  render();
 }
 const shotOf = m => m && state.shots.find(s => s.key === m.shotKey);
 const pct = m => `${Math.round(m.score * 100)}%`;
@@ -609,7 +677,7 @@ function proofSection(r) {
   const f = s.data.fields;
   return [h('h4', {}, 'Payment proof'),
     proofCard(s, r, m, { onOpen: () => { $('detail').close(); openShot(s); }, after: () => openDetail(r) },
-      s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, '…'),
+      thumbFor(s),
       h('b', {}, `${f.amount != null ? inr(Math.round(f.amount * 100)) : '—'} to ${f.payee ?? 'unknown'}`),
       h('span', { class: 'muted' }, ` · ${f.paid_at ? fmt(f.paid_at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''}`))];
 }
@@ -630,19 +698,37 @@ function proofCard(s, r, m, { onOpen, after }, thumb, ...title) {
         : [m.level === 'likely' ? act('✓ Yes, this is it', 'confirmed', 'btn primary small') : null, act('✗ Not this', 'rejected', 'btn ghost small')]));
 }
 
-// Record (or with verdict null, clear) your decision on a pair, by re-filing the screenshot's note with it.
+// Your say on a screenshot, saved by re-filing its note:
+//   'confirmed' (with r): link to r   'rejected' (with r): never pair with r again, unlink if linked to it
+//   'none': no receipt for this payment   null: undo (back to unsettled; the model looks again)
 async function decide(s, r, verdict) {
   try {
     if (!canDelete()) await signIn(`${SCOPE} ${SCOPE_MODIFY}`); // re-filing replaces the note: first time, inside the tap
     if (!canDelete()) throw new Error('Saving your choice needs the delete permission (Tip replaces the screenshot\'s note). Nothing was changed.');
     await shotUrl(s);
-    const others = (s.data.decisions ?? []).filter(d => d.receipt !== r.id && !(verdict === 'confirmed' && d.verdict === 'confirmed'));
-    const decisions = verdict ? [...others, { receipt: r.id, merchant: r.template.merchant, verdict, at: Date.now() }] : others;
-    await refileShot(s, { ...s.data, decisions });
-    setStatus(verdict === 'confirmed' ? 'Confirmed: saved with the screenshot.' : verdict === 'rejected' ? 'Got it: Tip won\'t suggest that pair again.' : 'Your choice was undone.');
+    let decisions = (s.data.decisions ?? []).filter(d => !r || d.receipt !== r.id);
+    let link = s.data.link ?? null;
+    if (verdict === 'confirmed') link = linkTo(r, null, 'you');
+    if (verdict === 'rejected') {
+      decisions = [...decisions, { receipt: r.id, merchant: r.template.merchant, verdict, at: Date.now() }];
+      if (link?.receipt === r.id || matches.byShot.get(s.key)?.receiptId === r.id) link = null;
+    }
+    if (verdict === 'none') link = { status: 'none', by: 'you', at: Date.now() };
+    if (verdict === null) link = null;
+    await refileShot(s, { ...s.data, decisions, link: link ?? undefined });
+    s.dirty = false;
+    setStatus({ confirmed: 'Linked: saved with the screenshot.', rejected: 'Got it: Tip won\'t pair those again.', none: 'Marked as a payment without a receipt.' }[verdict] ?? 'Undone.');
     render();
     return true;
   } catch (e) { setStatus(e.message); alert(e.message); return false; }
+}
+
+// A screenshot thumbnail that downloads the image only when shown.
+function thumbFor(s) {
+  if (s.url) return h('img', { src: s.url, alt: '' });
+  const ph = h('span', { class: 'ph' }, s.bad ? '✕' : '…');
+  if (!s.bad) shotUrl(s).then(u => u && ph.replaceWith(h('img', { src: u, alt: '' }))).catch(() => {});
+  return ph;
 }
 
 // Replace a Tip screenshot note with one carrying new data (same image and date): Gmail notes can't be edited.
@@ -685,52 +771,76 @@ async function shotUrl(s) {
   return (s.url = URL.createObjectURL(new Blob([bytes], { type })));
 }
 
-let thumbsRunning = false;
-async function loadThumbs() {
-  if (thumbsRunning) return;
-  thumbsRunning = true;
-  try {
-    await pool(state.shots.filter(s => !s.url && !s.bad), PARALLEL, async s => { await shotUrl(s).catch(() => {}); renderShots(); });
-  } finally { thumbsRunning = false; }
-}
-
+// No strip: linked screenshots live on their receipt (📎). A one-line banner appears only while screenshots are
+// being read or when some couldn't be linked; "Review" opens them.
 function renderShots() {
-  const sec = $('shotsSection');
-  sec.hidden = state.demo || !state.range;
-  if (sec.hidden) return;
-  // Screenshot details may have changed: refresh matches and the receipt badges.
+  const show = !state.demo && Boolean(state.range);
+  $('shotAdd').hidden = !show;
+  if (!show) { $('shotsSection').hidden = true; return; }
   updateMatches();
-  renderList();
-  const n = state.shots.length;
-  const matched = state.shots.filter(s => attached(matches.byShot.get(s.key)));
-  // Matched screenshots live on their receipt (📎); the strip shows the ones still to match.
-  const shown = state.showAllShots ? state.shots : state.shots.filter(s => !matched.includes(s));
-  $('shotCount').replaceChildren(n ? `· ${n - matched.length} to match` : '',
-    matched.length ? h('button', { class: 'link', onclick: () => { state.showAllShots = !state.showAllShots; renderShots(); } },
-      state.showAllShots ? ` · hide ${matched.length} matched` : ` · ${matched.length} matched ✓`) : '');
-  $('shotZip').hidden = n === 0;
-  $('shotAdd').textContent = canSave() ? '+ Add' : 'Allow saving';
-  $('shotEmpty').hidden = shown.length > 0;
-  $('shotEmpty').textContent = n ? 'All screenshots are matched to receipts (📎 in the list).' : `None for ${PERIODS[state.period].toLowerCase()}. Tap + Add, or share one from Google Pay on your phone.`;
-  $('shotClear').hidden = n === 0;
-  $('shotGrid').replaceChildren(...shown.map(s =>
-    h('div', { class: `shot ${matches.byShot.get(s.key)?.level ?? ''}`, title: shotMatchText(s) ?? '' },
-      h('button', { class: 'open', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
-        s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
-        s.data?.fields?.amount != null
-          ? [h('span', { class: 'amt' }, matches.byShot.get(s.key)?.level === 'likely' ? '? ' : matches.byShot.get(s.key) ? '✓ ' : '', inr(Math.round(s.data.fields.amount * 100))),
-            h('span', { class: 'when' }, s.data.fields.payee ?? fmt(s.at, { day: 'numeric', month: 'short' }))]
-          : h('span', { class: 'when' }, s.data || s.readFailed ? fmt(s.at, { day: 'numeric', month: 'short' }) : 'Reading…')),
-      h('button', { class: 'del', title: 'Move to Gmail Trash', 'aria-label': 'Delete screenshot', onclick: () => trashShots([s]) }, '×'))));
-  if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
-  if (state.shots.some(s => !s.data && !s.bad && !s.readFailed)) readPendingShots();
+  renderList(); // links may have changed: refresh the 📎 badges
+  $('shotAdd').textContent = canSave() ? '+ Screenshot' : 'Allow saving screenshots';
+  const reading = state.shots.filter(s => shotState(s) === 'reading');
+  const review = reviewShots();
+  $('shotsSection').hidden = !reading.length && !review.length;
+  const plural = n => (n === 1 ? '' : 's');
+  $('shotCount').textContent = [
+    reading.length ? `Reading ${reading.length} payment screenshot${plural(reading.length)}…` : '',
+    review.length ? `${review.length} payment screenshot${plural(review.length)} not linked to a receipt` : '',
+  ].filter(Boolean).join(' · ');
+  $('shotReview').hidden = !review.length;
+  if (reading.length) readPendingShots(); else persistLinks();
+  if ($('detail').open && $('detail').dataset.view === 'review') renderReview();
 }
 
-function shotMatchText(s) {
-  const m = matches.byShot.get(s.key);
-  const r = m && state.receipts.find(x => x.id === m.receiptId);
-  if (!r) return null;
-  return `${m.level === 'confirmed' ? 'Confirmed:' : m.level === 'matched' ? 'Matched to' : 'Likely'} ${r.template.merchant}: ${r.record.title}${m.level === 'confirmed' ? '' : ` (${pct(m)})`}: ${m.reasons.join(' · ')}`;
+const reviewShots = () => state.shots.filter(s => ['pending', 'unreadable'].includes(shotState(s)));
+
+// Review: screenshots Tip couldn't link. For each: the best guess (if any), link by hand, "no receipt", delete.
+function openReview() {
+  $('detail').dataset.view = 'review';
+  renderReview();
+  if (!$('detail').open) $('detail').showModal();
+}
+
+function renderReview() {
+  const d = $('detail');
+  const review = reviewShots(), none = state.shots.filter(s => shotState(s) === 'none');
+  const when = ms => fmt(ms, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const receiptLabel = r => `${r.template.merchant} · ${r.record.title} · ${inr(r.record.amount_paise ?? 0)} · ${when(r.record.purchase_at)}`;
+  // Receipts not already linked, nearest in time first.
+  const linkPicker = s => {
+    const t = s.data?.fields?.paid_at ?? s.at;
+    const free = state.receipts.filter(r => !matches.byReceipt.has(r.id) || matches.byReceipt.get(r.id).shotKey === s.key)
+      .sort((a, b) => Math.abs(Date.parse(a.record.purchase_at) - t) - Math.abs(Date.parse(b.record.purchase_at) - t));
+    const sel = h('select', { class: 'btn small', 'aria-label': 'Link to a receipt' },
+      h('option', { value: '' }, 'Link to…'), free.map(r => h('option', { value: r.id }, receiptLabel(r))));
+    sel.onchange = async () => { const r = state.receipts.find(x => x.id === sel.value); if (r) { sel.disabled = true; await decide(s, r, 'confirmed'); } };
+    return free.length ? sel : null;
+  };
+  const item = (s, settled) => {
+    const f = s.data?.fields, m = matches.byShot.get(s.key);
+    const r = m && state.receipts.find(x => x.id === m.receiptId);
+    const act = (label, fn, cls = 'btn ghost small') => h('button', { class: cls, onclick: async e => { e.target.disabled = true; await fn(); } }, label);
+    return h('div', { class: 'review-item' },
+      h('button', { class: 'proof-open', onclick: () => { delete d.dataset.view; openShot(s); } }, thumbFor(s),
+        h('span', {},
+          h('b', {}, f?.amount != null ? `${inr(Math.round(f.amount * 100))} to ${f.payee ?? 'unknown'}` : (s.readFailed || s.bad ? 'Could not read this screenshot' : 'Not a Google Pay screenshot')),
+          h('span', { class: 'muted' }, ` · ${when(f?.paid_at ?? s.at)}`), h('br'),
+          r && !settled ? h('span', { class: 'muted reasons' }, `Best guess: ${receiptLabel(r)} (${pct(m)}): ${m.reasons.join(' · ')}`)
+            : h('span', { class: 'muted reasons' }, settled ? 'Marked as no receipt' : 'No receipt found nearby yet. Tip looks again when new receipts arrive.'))),
+      h('div', { class: 'proof-actions' },
+        r && !settled ? [act('✓ Yes', () => decide(s, r, 'confirmed'), 'btn primary small'), act('✗ Not this', () => decide(s, r, 'rejected'))] : null,
+        linkPicker(s),
+        settled ? act('Undo', () => decide(s, null, null)) : act('No receipt', () => decide(s, null, 'none')),
+        act('Delete', () => trashShots([s]))));
+  };
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
+      h('div', { style: 'font-weight:650' }, 'Payment screenshots to link'),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: () => { delete d.dataset.view; d.close(); } }, '×')),
+    h('div', { class: 'body' },
+      review.length ? review.map(s => item(s, false)) : h('p', { class: 'muted' }, 'Everything is linked. 📎 on a receipt shows its payment screenshot.'),
+      none.length ? [h('h4', {}, `No receipt (${none.length})`), none.map(s => item(s, true))] : null));
 }
 
 // "Delete Tip data": move everything Tip ever filed in this Gmail account (screenshot notes, any date, and the
@@ -782,13 +892,23 @@ function shotDetails(s) {
       logo(r.template),
       h('b', {}, `${r.template.merchant} · ${r.record.title}`),
       h('span', { class: 'muted' }, ` · ${inr(r.record.amount_paise ?? 0)}`))
-      : h('p', { class: 'muted', style: 'font-size:13px' }, 'Not matched to any receipt in this period.'),
+      : unlinkedNote(s),
     h('dl', { class: 'details' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     f.warnings?.length ? h('p', { class: 'muted', style: 'font-size:12px' }, `Check: ${f.warnings.join('; ')}`) : null);
 }
 
+// A screenshot with no receipt shown: linked to one outside this period, marked "no receipt", or still open.
+function unlinkedNote(s) {
+  const l = s.data?.link, p = (...c) => h('p', { class: 'muted', style: 'font-size:13px' }, ...c);
+  const undo = h('button', { class: 'link', onclick: async () => { if (await decide(s, null, null)) openShot(s); } }, 'Undo');
+  if (l?.status === 'linked') return p(`Linked to ${[l.merchant, l.title].filter(Boolean).join(' · ')} (a receipt outside this period). `, undo);
+  if (l?.status === 'none') return p(`Marked as a payment without a receipt${l.by === 'you' ? '' : ' (no receipt turned up within 3 days)'}. `, undo);
+  return p('Not linked to a receipt yet. ', h('button', { class: 'link', onclick: openReview }, 'Link it'));
+}
+
 async function openShot(s) {
   const d = $('detail');
+  delete d.dataset.view;
   const url = await shotUrl(s).catch(e => { alert(e.message); return null; });
   d.replaceChildren(
     h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
@@ -827,9 +947,9 @@ async function fileShot({ email, bytes, mime, data, date }) {
   return { id, filename: raw.match(/filename="([^"]+)"/)[1] };
 }
 
-// Screenshots saved before Tip could read them (and ones you emailed yourself): read them now, in the
-// background, a couple at a time. Tip's own notes are then re-filed with the details (new note, old one
-// to Trash), so they're never read again; that needs the delete permission, else they're re-read next time.
+// Screenshots not read yet (saved straight from the share sheet, or emailed by you): read them now, in the
+// background, a couple at a time. persistLinks then re-files Tip's own notes once with the details and the
+// link (new note, old one to Trash), so they're never read again; that needs the delete permission.
 let readingShots = false;
 async function readPendingShots() {
   if (readingShots) return;
@@ -844,15 +964,15 @@ async function readPendingShots() {
         const data = await readScreenshot(s.att.data, s.att.mimeType);
         if (!data) { s.readFailed = true; return; }
         s.data = data;
-        if (s.own && canDelete()) await refileShot(s, data);
+        s.dirty = true; // saved together with its link by persistLinks, in one re-file
       } catch (e) { s.readFailed = true; console.warn('Could not read screenshot', e); }
       finally {
         setStatus(`Read ${++done} of ${todo.length} payment screenshot${todo.length === 1 ? '' : 's'}…`);
-        renderShots();
       }
     });
     if (todo.length) setStatus(`Read ${todo.length} payment screenshot${todo.length === 1 ? '' : 's'}.`);
   } finally { readingShots = false; }
+  renderShots(); // now link them and save
 }
 
 // Save images (Uint8Array[]) to Gmail. Returns the number saved.
@@ -865,8 +985,7 @@ async function saveShots(images) {
     const mime = imageType(bytes);
     if (!mime) { skipped.push(`#${i + 1} is not an image`); continue; }
     if (bytes.length > MAX_SHOT_BYTES) { skipped.push(`#${i + 1} is over 10 MB`); continue; }
-    // Saved as is, straight away; the details are read later in the Payment screenshots strip
-    // (readPendingShots), which re-files the note with them.
+    // Saved as is, straight away; read and linked afterwards (readPendingShots, persistLinks).
     setStatus(`Saving screenshot ${i + 1} of ${images.length} to Gmail…`);
     const at = Date.now();
     const { id, filename } = await fileShot({ email, bytes, mime, data: null, date: new Date(at) });
@@ -911,18 +1030,6 @@ async function trashShots(shots) {
   } catch (e) { setStatus(e.message); alert(e.message); }
 }
 
-async function downloadShots() {
-  try {
-    let done = 0;
-    await pool(state.shots, PARALLEL, async s => { await shotUrl(s); setStatus(`Preparing download ${++done} of ${state.shots.length}…`); });
-    const ok = state.shots.filter(s => !s.bad).sort((a, b) => a.at - b.at);
-    if (!ok.length) throw new Error('None of these attachments is a readable image.');
-    const files = ok.map((s, i) => ({ name: `payment-screenshots/${dayKey(s.at)}_${String(i + 1).padStart(3, '0')}_${s.att.filename}`, data: s.att.data }));
-    download(`payment-screenshots_${dayKey(ok[0].at)}_to_${dayKey(ok.at(-1).at)}.zip`, makeZip(files), 'application/zip');
-    setStatus(`Downloaded ${ok.length} payment screenshot${ok.length === 1 ? '' : 's'}.`);
-  } catch (e) { setStatus(e.message); alert(e.message); }
-}
-
 // "Add screenshots": first time, ask Google for the save permission (needs a tap, so it's its own step).
 $('shotAdd').onclick = async () => {
   if (canSave()) return $('shotInput').click();
@@ -935,8 +1042,7 @@ $('shotInput').onchange = async e => {
   try { await saveShots(await Promise.all(files.map(async f => new Uint8Array(await f.arrayBuffer())))); }
   catch (err) { setStatus(err.message); alert(err.message); }
 };
-$('shotZip').onclick = downloadShots;
-$('shotClear').onclick = () => trashShots([...state.shots]);
+$('shotReview').onclick = openReview;
 
 // ---------- wiring ----------
 $('welcomeTiles').replaceChildren(...TEMPLATES.map(t => logo(t, 'lg')));
@@ -991,7 +1097,7 @@ function showSaved(images) {
       h('div', { style: 'font-weight:650' }, '✓ Saved to Gmail'),
       h('button', { class: 'close', 'aria-label': 'Close', onclick: done }, '×')),
     h('div', { class: 'body' }, ...urls.map(u => h('img', { class: 'shotfull', src: u, alt: 'Saved screenshot', style: 'margin-bottom:10px' })),
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'You can go back to Google Pay. To remove it, tap × on it in Payment screenshots.')),
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'You can go back to Google Pay. Tip reads it and links it to its receipt (📎) next time you open it.')),
     h('div', { class: 'foot' }, h('button', { class: 'btn primary', onclick: done }, 'Done')));
   if (!d.open) d.showModal();
 }

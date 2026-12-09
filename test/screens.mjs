@@ -111,6 +111,17 @@ t('read data survives the Gmail note round trip', () => {
   assert.equal(email.attachments.length, 1);
 });
 
+t('the link is saved in the note, readable in Gmail', () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const link = { status: 'linked', by: 'model', receipt: 'r1', merchant: 'Zomato', title: 'Example Kitchen', amount_paise: 41275, confidence: 0.9, reasons: [] };
+  const data = { v: 1, reader: READER, read_at: 1, fields: parseShot(merchant), link };
+  const email = parseEml(new TextEncoder().encode(buildShotEmail({ email: 'me@example.com', bytes: png, mime: 'image/png', data })));
+  assert.match(email.text, /Linked to: Zomato · Example Kitchen · Rs 412\.75/);
+  assert.deepEqual(parseShotData(email.text).link, link);
+  const none = parseEml(new TextEncoder().encode(buildShotEmail({ email: 'me@example.com', bytes: png, mime: 'image/png', data: { ...data, link: { status: 'none', by: 'you' } } })));
+  assert.match(none.text, /No receipt for this payment/);
+});
+
 t('"Delete Tip data" only ever selects notes Tip filed', () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
   const raw = buildShotEmail({ email: 'me@example.com', bytes: png, mime: 'image/png' });

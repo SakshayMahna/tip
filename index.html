@@ -46,22 +46,19 @@
   <section id="app" hidden>
     <div class="toolbar">
       <div class="segmented" id="periods" role="tablist" aria-label="Period"></div>
+      <button id="shotAdd" class="btn ghost" title="Save a payment screenshot to your Gmail; Tip links it to its receipt" hidden>+ Screenshot</button>
       <button id="reload" class="btn ghost" title="Fetch again from Gmail">↻ Refresh</button>
+      <input type="file" id="shotInput" accept="image/*" multiple hidden>
     </div>
     <div class="progress" id="progress" hidden><div></div></div>
     <p class="status" id="status" role="status"></p>
 
     <section class="card summary" id="summary" aria-label="Spending summary"></section>
 
-    <section class="card shots" id="shotsSection" aria-label="Payment screenshots" hidden>
-      <div class="shotshead">
-        <h3>Payment screenshots <span id="shotCount" class="muted"></span></h3>
-        <div class="actions"><button id="shotClear" class="btn ghost small" hidden>Clear all</button><button id="shotZip" class="btn ghost small" hidden>Download all</button><button id="shotAdd" class="btn small">+ Add</button></div>
-      </div>
-      <input type="file" id="shotInput" accept="image/*" multiple hidden>
-      <div id="shotGrid" class="shotgrid"></div>
-      <p id="shotEmpty" class="muted shotempty"></p>
-    </section>
+    <div class="shotbanner" id="shotsSection" role="status" hidden>
+      <span>📎 <span id="shotCount"></span></span>
+      <button id="shotReview" class="btn small" hidden>Review</button>
+    </div>
 
     <div class="filters">
       <div class="chips" id="chips" role="group" aria-label="Merchant"></div>
