@@ -1,6 +1,9 @@
 // Tip (Transaction Intelligence Platform): browser app.
-// Google sign-in (token in memory only) → Gmail read-only → templates → summary, list, bulk ZIP.
+// Google sign-in (token in this tab only) → read Gmail → templates → summary, list, bulk ZIP; payment screenshots saved to / trashed from the user's own Gmail.
 import { CLIENT_ID } from './config.js';
+
+// Clickjacking guard: never run inside another site's frame (it could trick taps on Save, Delete or sign-in).
+if (window.top !== window.self) { document.documentElement.hidden = true; throw new Error('Tip does not run inside a frame.'); }
 import { parseEml, base64UrlToBytes } from './lib/mime.js';
 import { fromGmail } from './lib/gmail.js';
 import { makeZip } from './lib/zip.js';
@@ -431,11 +434,11 @@ const slug = s => s.normalize('NFKD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, 
 const folderOf = r => `${dayKey(r.record.purchase_at)}_${r.template.merchant}_${slug(r.record.title)}_${((r.record.amount_paise ?? 0) / 100).toFixed(2)}`;
 
 function receiptHtml(htmls) {
-  const clean = s => s.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  const clean = s => s.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/<(meta|base|form|iframe|object|embed)\b[^>]*>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   const body = s => s.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? s;
   const styles = s => (s.match(/<style[\s\S]*?<\/style>/gi) ?? []).join('');
   return `<!doctype html><html><head><meta charset="utf-8">` +
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">` +
     `<title>Receipts</title>${clean(styles(htmls[0]))}` +
     `<style>.ir-page{break-after:page}.ir-page:last-child{break-after:auto}.ir-note{font:14px system-ui;background:#fffbeb;color:#92400e;padding:10px 14px;text-align:center}@media print{.ir-note{display:none}}</style></head>` +
     `<body><div class="ir-note">To save as PDF: Print (⌘P / Ctrl+P, or Share → Print on iPhone) → Save as PDF. Images are blocked for privacy.</div>` +
