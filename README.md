@@ -52,6 +52,8 @@ Proof that money left your account (a Google Pay or other UPI confirmation) is k
 
 Saving is instant. Tip then reads each screenshot's details in your browser when it appears in the Payment screenshots strip (amount, payee, time, status, UPI reference; Google Pay screens for now), and re-files the note with them, so each one is read only once (re-filing uses the delete permission; without it, screenshots are read again on each visit). The reader is [Tesseract.js](vendor/tesseract/README.md), served by Tip itself: about 7 MB, downloaded the first time a screenshot is read.
 
+**Matching.** Tip pairs each screenshot with the receipt it paid for, using a score that combines time (the main signal: when you paid vs when the order was placed or the Uber trip ended), amount (exact for Zomato and Swiggy; for Uber trips paid to the driver, paying more than the fare counts as a tip) and payee (weak for Uber, where you pay the driver). Confident matches show as 📎 on the receipt, go into its folder in the ZIP and leave the strip; possible ones show as 📎? to check. Open a receipt or a screenshot to see why it matched.
+
 Only screenshots Tip filed, or that you emailed yourself from your own account, are shown. A screenshot emailed to you by someone else never is. To remove one, tap its **×** (or **Clear all**): it moves to Gmail Trash, with **Undo**.
 
 ## Test
@@ -68,10 +70,11 @@ Runs every template against its redacted samples and compares with `expected.jso
 index.html, style.css, app.js   the app
 config.js                       your Google OAuth client ID
 lib/                            email (MIME) parsing, ZIP writer, payment screenshots (shots.js),
-                                screenshot reading (ocr.js) and parsing (screens.js), helpers
+                                screenshot reading (ocr.js) and parsing (screens.js),
+                                screenshot ↔ receipt matching (match.js), helpers
 vendor/tesseract/               Tesseract.js text recognition, self-hosted (Apache-2.0; see its README)
 templates/                      one folder per template: spec and code (samples and expected outputs stay private)
-test/run.mjs                    template tests, plus the screenshot parser tests (test/screens.mjs)
+test/run.mjs                    template tests, plus screenshot parser and matching tests
 tools/ocr-test.html             run the screenshot reader on local images (dev)
 tools/redact.py                 strip personal data from .eml samples (Python: pip install -r tools/requirements.txt)
 docs/                           decisions, research, archived drafts

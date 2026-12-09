@@ -8,6 +8,7 @@ import { parseEml } from '../lib/mime.js';
 import { recognise } from '../templates/index.js';
 
 await import('./screens.mjs'); // payment-screenshot parser (made-up fixtures, always runs)
+await import('./match.mjs'); // screenshot ↔ receipt matching (made-up data, always runs)
 
 const root = new URL('../templates/', import.meta.url).pathname;
 let failures = 0, tested = 0;

@@ -11,6 +11,7 @@ import { TEMPLATES, recognise } from './templates/index.js';
 import { imageType, buildShotEmail, bytesToBase64, toBase64Url, isOwnShot, shotImages, SHOT_QUERY, MAX_SHOT_BYTES, SHOT_HEADER, SHOT_MARK, parseShotData, READER } from './lib/shots.js';
 import { readShot } from './lib/ocr.js';
 import { parseShot } from './lib/screens.js';
+import { matchAll } from './lib/match.js';
 
 // gmail.readonly reads receipts; gmail.insert only adds the payment screenshots you save (it can't send, change or delete).
 const SCOPE_READ = 'https://www.googleapis.com/auth/gmail.readonly', SCOPE_INSERT = 'https://www.googleapis.com/auth/gmail.insert';
@@ -291,7 +292,19 @@ const visible = () => state.receipts.filter(r =>
   (state.merchant === 'all' || r.template.id === state.merchant) &&
   (!state.q || `${r.template.merchant} ${r.record.title} ${r.record.subtitle ?? ''} ${r.record.order_id ?? ''}`.toLowerCase().includes(state.q)));
 
+// Screenshot ↔ receipt matches, recomputed whenever receipts or screenshot details change (cheap).
+const NO_MATCHES = { byShot: new Map(), byReceipt: new Map() };
+let matches = NO_MATCHES;
+function updateMatches() {
+  matches = state.demo ? NO_MATCHES : matchAll(
+    state.shots.map(s => ({ key: s.key, fields: s.data?.fields })),
+    state.receipts.map(r => ({ id: r.id, merchant: r.template.merchant, record: r.record })));
+}
+const shotOf = m => m && state.shots.find(s => s.key === m.shotKey);
+const pct = m => `${Math.round(m.score * 100)}%`;
+
 function render() {
+  updateMatches();
   renderPeriods();
   renderSummary();
   renderChips();
@@ -411,8 +424,18 @@ function rowFor(r) {
       h('div', { class: 'sub' }, `${r.template.merchant} · ${time(r.record.purchase_at)}${r.record.subtitle ? ' · ' + r.record.subtitle : ''}`)),
     h('div', { class: 'right' },
       h('div', { class: 'amount' }, r.record.amount_paise == null ? '—' : inr(r.record.amount_paise)),
-      h('span', { class: `badge ${ok ? 'good' : 'warn'}`, title: ok ? 'Amounts and references checked' : r.record.problems.join('; ') },
-        ok ? '✓ Checked' : '⚠ Review')));
+      h('div', { class: 'badges' }, proofBadge(r),
+        h('span', { class: `badge ${ok ? 'good' : 'warn'}`, title: ok ? 'Amounts and references checked' : r.record.problems.join('; ') },
+          ok ? '✓ Checked' : '⚠ Review'))));
+}
+
+function proofBadge(r) {
+  const m = matches.byReceipt.get(r.id);
+  if (!m) return null;
+  const sure = m.level === 'matched';
+  return h('span', { class: `badge proof ${sure ? 'good' : 'warn'}`,
+    title: `${sure ? 'Payment screenshot attached' : 'Possible payment screenshot: check it'} (${pct(m)}): ${m.reasons.join(' · ')}` },
+  sure ? '📎' : '📎?');
 }
 
 // ---------- selection ----------
@@ -477,7 +500,7 @@ async function prefetch(receipts) {
 
 function buildZip(receipts) {
   const files = [];
-  const rows = [['Date', 'Time', 'Merchant', 'Category', 'Description', 'Amount (INR)', 'Status', 'Reference', 'Payment', 'Folder', 'Documents']];
+  const rows = [['Date', 'Time', 'Merchant', 'Category', 'Description', 'Amount (INR)', 'Status', 'Reference', 'Payment', 'Folder', 'Documents', 'Payment proof']];
   for (const r of [...receipts].sort((a, b) => a.record.purchase_at.localeCompare(b.record.purchase_at))) {
     const folder = folderOf(r);
     const names = [];
@@ -487,9 +510,19 @@ function buildZip(receipts) {
       else if (doc.role === 'receipt' && r.email.html) { files.push({ name: `${folder}/receipt.html`, data: receiptHtml([r.email.html]) }); names.push('receipt.html'); }
     }
     files.push({ name: `${folder}/original-email.eml`, data: r.raw });
+    // The matched payment screenshot (confident matches only), as proof the money left your account.
+    const m = matches.byReceipt.get(r.id), s = shotOf(m);
+    let proof = '';
+    if (m?.level === 'matched' && s?.att.data && !s.bad) {
+      const name = `payment-screenshot.${s.att.mimeType.split('/')[1].replace('jpeg', 'jpg')}`;
+      files.push({ name: `${folder}/${name}`, data: s.att.data });
+      names.push(name);
+      const f = s.data.fields;
+      proof = `${f.app ?? 'screenshot'}: Rs ${f.amount} to ${f.payee ?? '?'}${f.upi_ref ? `, UPI ref ${f.upi_ref}` : ''} (match ${pct(m)})`;
+    }
     rows.push([dayKey(r.record.purchase_at), time(r.record.purchase_at), r.template.merchant, r.template.category, r.record.title,
       ((r.record.amount_paise ?? 0) / 100).toFixed(2), r.record.status === 'validated' ? 'checked' : 'needs review',
-      r.record.order_id ?? '', PAYMENT_LABEL[r.record.payment_method] ?? r.record.payment_method ?? '', folder, names.join('; ')]);
+      r.record.order_id ?? '', PAYMENT_LABEL[r.record.payment_method] ?? r.record.payment_method ?? '', folder, names.join('; '), proof]);
   }
   files.unshift({ name: 'summary.csv', data: '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n' });
   return makeZip(files);
@@ -504,6 +537,7 @@ async function downloadZip(receipts) {
   const before = $('status').textContent;
   try {
     await prefetch(receipts);
+    await Promise.all(receipts.map(r => shotOf(matches.byReceipt.get(r.id))).filter(Boolean).map(s => shotUrl(s)));
     download(zipName(receipts), buildZip(receipts), 'application/zip');
     setStatus(before);
   } catch (e) {
@@ -556,6 +590,7 @@ function openDetail(r) {
       h('div', { class: 'muted' }, fmt(r.record.purchase_at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }), '  ',
         h('span', { class: `badge ${ok ? 'good' : 'warn'}` }, ok ? '✓ Checked' : '⚠ Needs review')),
       r.record.problems.length ? h('div', { class: 'banner warn' }, r.record.problems.join('; ')) : null,
+      proofSection(r),
       h('h4', {}, 'Documents'), h('div', { class: 'docs' }, docs),
       h('h4', {}, 'Details'),
       h('dl', { class: 'details' }, Object.entries(r.record).filter(([k, v]) => !HIDDEN.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length) &&
@@ -565,6 +600,21 @@ function openDetail(r) {
       h('button', { class: 'btn', onclick: async () => { try { download(`original-email_${folderOf(r)}.eml`, await rawOf(r), 'message/rfc822'); } catch (e) { alert(e.message); } } }, 'Original email'),
       h('button', { class: 'btn primary', onclick: () => downloadZip([r]) }, 'Download all (ZIP)')));
   d.showModal();
+}
+
+function proofSection(r) {
+  const m = matches.byReceipt.get(r.id), s = shotOf(m);
+  if (!s) return null;
+  const f = s.data.fields;
+  return [h('h4', {}, 'Payment proof'),
+    h('button', { class: `proof-card ${m.level}`, onclick: () => { $('detail').close(); openShot(s); } },
+      s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, '…'),
+      h('span', {},
+        h('b', {}, `${f.amount != null ? inr(Math.round(f.amount * 100)) : '—'} to ${f.payee ?? 'unknown'}`),
+        h('span', { class: 'muted' }, ` · ${f.paid_at ? fmt(f.paid_at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''}`),
+        h('br'),
+        h('span', { class: `badge ${m.level === 'matched' ? 'good' : 'warn'}` }, m.level === 'matched' ? `Matched · ${pct(m)}` : `Likely · ${pct(m)} · check`),
+        h('span', { class: 'muted reasons' }, m.reasons.join(' · '))))];
 }
 
 // ---------- payment screenshots (stored in your Gmail as notes to yourself) ----------
@@ -611,23 +661,39 @@ function renderShots() {
   const sec = $('shotsSection');
   sec.hidden = state.demo || !state.range;
   if (sec.hidden) return;
+  // Screenshot details may have changed: refresh matches and the receipt badges.
+  updateMatches();
+  renderList();
   const n = state.shots.length;
-  $('shotCount').textContent = n ? `· ${n}` : '';
+  const matched = state.shots.filter(s => matches.byShot.get(s.key)?.level === 'matched');
+  // Matched screenshots live on their receipt (📎); the strip shows the ones still to match.
+  const shown = state.showAllShots ? state.shots : state.shots.filter(s => !matched.includes(s));
+  $('shotCount').replaceChildren(n ? `· ${n - matched.length} to match` : '',
+    matched.length ? h('button', { class: 'link', onclick: () => { state.showAllShots = !state.showAllShots; renderShots(); } },
+      state.showAllShots ? ` · hide ${matched.length} matched` : ` · ${matched.length} matched ✓`) : '');
   $('shotZip').hidden = n === 0;
   $('shotAdd').textContent = canSave() ? '+ Add' : 'Allow saving';
-  $('shotEmpty').hidden = n > 0;
-  $('shotEmpty').textContent = `None for ${PERIODS[state.period].toLowerCase()}. Tap + Add, or share one from Google Pay on your phone.`;
+  $('shotEmpty').hidden = shown.length > 0;
+  $('shotEmpty').textContent = n ? 'All screenshots are matched to receipts (📎 in the list).' : `None for ${PERIODS[state.period].toLowerCase()}. Tap + Add, or share one from Google Pay on your phone.`;
   $('shotClear').hidden = n === 0;
-  $('shotGrid').replaceChildren(...state.shots.map(s =>
-    h('div', { class: 'shot' },
+  $('shotGrid').replaceChildren(...shown.map(s =>
+    h('div', { class: `shot ${matches.byShot.get(s.key)?.level ?? ''}`, title: shotMatchText(s) ?? '' },
       h('button', { class: 'open', title: `Saved ${fmt(s.at, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`, onclick: () => openShot(s) },
         s.url ? h('img', { src: s.url, alt: '' }) : h('span', { class: 'ph' }, s.bad ? 'Not an image' : '…'),
         s.data?.fields?.amount != null
-          ? [h('span', { class: 'amt' }, inr(Math.round(s.data.fields.amount * 100))), h('span', { class: 'when' }, s.data.fields.payee ?? fmt(s.at, { day: 'numeric', month: 'short' }))]
+          ? [h('span', { class: 'amt' }, matches.byShot.get(s.key)?.level === 'likely' ? '? ' : matches.byShot.get(s.key) ? '✓ ' : '', inr(Math.round(s.data.fields.amount * 100))),
+            h('span', { class: 'when' }, s.data.fields.payee ?? fmt(s.at, { day: 'numeric', month: 'short' }))]
           : h('span', { class: 'when' }, s.data || s.readFailed ? fmt(s.at, { day: 'numeric', month: 'short' }) : 'Reading…')),
       h('button', { class: 'del', title: 'Move to Gmail Trash', 'aria-label': 'Delete screenshot', onclick: () => trashShots([s]) }, '×'))));
   if (state.shots.some(s => !s.url && !s.bad)) loadThumbs();
   if (state.shots.some(s => !s.data && !s.bad && !s.readFailed)) readPendingShots();
+}
+
+function shotMatchText(s) {
+  const m = matches.byShot.get(s.key);
+  const r = m && state.receipts.find(x => x.id === m.receiptId);
+  if (!r) return null;
+  return `${m.level === 'matched' ? 'Matched to' : 'Likely'} ${r.template.merchant}: ${r.record.title} (${pct(m)}): ${m.reasons.join(' · ')}`;
 }
 
 function shotDetails(s) {
@@ -639,7 +705,15 @@ function shotDetails(s) {
     ['UPI ID', [f.payee_hint && `…${f.payee_hint}`, f.payee_handle].filter(Boolean).join('') || null], ['Via', [f.via, f.payee_app].filter(Boolean).join(' · ') || null],
     ['UPI reference', f.upi_ref], ['From', [f.bank, f.account_last4 && `••${f.account_last4}`].filter(Boolean).join(' ') || null],
   ].filter(([, v]) => v);
+  const m = matches.byShot.get(s.key);
+  const r = m && state.receipts.find(x => x.id === m.receiptId);
   return h('div', {},
+    r ? h('button', { class: `proof-card ${m.level}`, onclick: () => { $('detail').close(); openDetail(r); } },
+      logo(r.template),
+      h('span', {}, h('b', {}, `${m.level === 'matched' ? 'Matched' : 'Likely'}: ${r.template.merchant} · ${r.record.title}`),
+        h('span', { class: 'muted' }, ` · ${inr(r.record.amount_paise ?? 0)} · ${pct(m)}`), h('br'),
+        h('span', { class: 'muted reasons' }, m.reasons.join(' · '))))
+      : h('p', { class: 'muted', style: 'font-size:13px' }, 'Not matched to any receipt in this period.'),
     h('dl', { class: 'details' }, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
     f.warnings?.length ? h('p', { class: 'muted', style: 'font-size:12px' }, `Check: ${f.warnings.join('; ')}`) : null);
 }
