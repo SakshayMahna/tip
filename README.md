@@ -47,7 +47,7 @@ Proof that money left your account (a Google Pay or other UPI confirmation) is k
   2. Add **Copy to Clipboard**. Its input should read **Shortcut Input** (tap it to choose that if not). Tap **›** and turn on **Local Only**, so the image doesn't sync to your other devices.
   3. Add **Open URLs** with `https://sakshaymahna.github.io/tip/#paste`.
 
-  The share opens Tip in Safari. Tap **Paste screenshot**, then iPhone's **Paste** bubble, check the preview, and tap **Save to Gmail** (the first time, approve the save permission). Tip can't read your clipboard on its own: only when you tap Paste. If pasting doesn't work, **Choose image** picks it from Photos instead.
+  The share opens Tip in Safari. Tap **Paste & save**, then iPhone's **Paste** bubble: it's saved. If Tip isn't signed in in that tab, the button reads **Paste** and you tap **Save to Gmail** on the preview to sign in (the first time, approve the save permission). Tip can't read your clipboard on its own: only when you tap Paste. If pasting doesn't work, **Choose image** picks it from Photos instead.
 - **Optional, any screen:** duplicate the Shortcut and add **Take Screenshot** at the start, then assign it to **Settings → Accessibility → Touch → Back Tap**.
 
 Only screenshots Tip filed, or that you emailed yourself from your own account, are shown. A screenshot emailed to you by someone else never is. To remove one, tap its **×** (or **Clear all**): it moves to Gmail Trash, with **Undo**.

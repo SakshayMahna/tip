@@ -110,6 +110,8 @@ function signIn(scope = SCOPE) {
 const canRead = () => state.scopes.split(' ').includes(SCOPE_READ);
 const canSave = () => state.scopes.split(' ').includes(SCOPE_INSERT);
 const canDelete = () => state.scopes.split(' ').includes(SCOPE_MODIFY);
+// Signed in with save permission and at least a minute left: saving needs no sign-in tap.
+const readyToSave = () => Boolean(state.token && state.tokenExp > Date.now() + 60000 && canSave());
 
 // Show which Gmail account is connected, and remember it as the next sign-in hint.
 async function showAccount() {
@@ -761,14 +763,28 @@ function describeBytes(b) {
   return `${kb}, starting "${head}"`;
 }
 
+function showSaved(images) {
+  const d = $('detail');
+  const urls = images.map(b => URL.createObjectURL(new Blob([b], { type: imageType(b) })));
+  const done = () => { d.close(); urls.forEach(u => URL.revokeObjectURL(u)); if ($('app').hidden) { showApp(); load(); } };
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
+      h('div', { style: 'font-weight:650' }, '✓ Saved to Gmail'),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: done }, '×')),
+    h('div', { class: 'body' }, ...urls.map(u => h('img', { class: 'shotfull', src: u, alt: 'Saved screenshot', style: 'margin-bottom:10px' })),
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'You can go back to Google Pay. To remove it, tap × on it in Payment screenshots.')),
+    h('div', { class: 'foot' }, h('button', { class: 'btn primary', onclick: done }, 'Done')));
+  if (!d.open) d.showModal();
+}
+
 // Clipboard hand-off: the iPhone Shortcut copies the shared image and opens …/tip/#paste.
 // Reading the clipboard needs a tap (and iOS shows its own "Paste" bubble), so Tip can never read it unasked.
 function showPaste() {
   const d = $('detail');
-  const msg = h('p', { class: 'muted', style: 'font-size:13px' }, 'Tap Paste screenshot, then tap Paste when your iPhone asks.');
+  const msg = h('p', { class: 'muted', style: 'font-size:13px' }, readyToSave() ? 'Tap Paste & save, then Paste when your iPhone asks. It goes straight to your Gmail.' : 'Tap Paste, then Paste when your iPhone asks. You\'ll see a preview and sign in to save.');
   const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
   pick.onchange = async () => showHandOff(await Promise.all([...pick.files].map(async f => new Uint8Array(await f.arrayBuffer()))));
-  const paste = h('button', { class: 'btn primary' }, 'Paste screenshot');
+  const paste = h('button', { class: 'btn primary' }, readyToSave() ? 'Paste & save' : 'Paste');
   paste.onclick = async () => {
     try {
       if (!navigator.clipboard?.read) throw new Error('This browser can\'t paste images. Use Choose image instead.');
@@ -778,9 +794,16 @@ function showPaste() {
         if (type) images.push(new Uint8Array(await (await item.getType(type)).arrayBuffer()));
       }
       if (!images.length) throw new Error('There is no image on the clipboard. Share the screenshot to Tip again, or use Choose image.');
-      showHandOff(images);
+      const good = images.filter(b => imageType(b) && b.length <= MAX_SHOT_BYTES);
+      // Signed in already: save straight away (one tap). Otherwise the preview's Save button signs in,
+      // since a tap can open either the Paste bubble or Google sign-in, not both.
+      if (!readyToSave() || good.length !== images.length) return showHandOff(images);
+      paste.disabled = true;
+      msg.textContent = 'Saving to Gmail…';
+      await saveShots(good);
+      showSaved(good);
     } catch (e) {
-      msg.textContent = e.name === 'NotAllowedError' ? 'Paste was cancelled or blocked. Tap Paste screenshot again, or use Choose image.' : e.message;
+      msg.textContent = e.name === 'NotAllowedError' ? 'Paste was cancelled or blocked. Tap the button again, or use Choose image.' : e.message;
     }
   };
   d.replaceChildren(
@@ -806,7 +829,7 @@ function showHandOff(images) {
     save.disabled = true;
     try {
       // Sign-in must start inside this tap (popup rules), so check before any other await.
-      if (!(state.token && state.tokenExp > Date.now() + 60000 && canSave())) await signIn();
+      if (!readyToSave()) await signIn();
       save.textContent = 'Saving…';
       await saveShots(good);
       save.replaceWith(h('button', { class: 'btn primary', onclick: () => { done(); if ($('app').hidden) { showApp(); load(); } } }, '✓ Saved · Open Tip'));
