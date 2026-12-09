@@ -28,7 +28,7 @@ h1, h2, h3 { letter-spacing: -.02em; }
 .topbar { display: flex; align-items: center; justify-content: space-between; max-width: 880px; margin: 0 auto; padding: 16px 20px; }
 .brandmark { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
 .brandmark .tagline { font-weight: 500; font-size: 13px; color: var(--ink-2); }
-.appicon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); font-weight: 800; }
+.appicon { width: 30px; height: 30px; display: block; }
 .account { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
 .account .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
 .link { background: none; border: 0; padding: 0; text-decoration: underline; color: var(--ink-2); }

@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="" width="64">
+
 # Tip: Transaction Intelligence Platform
 
 A small browser app that finds receipts in your Gmail (Zomato and Swiggy orders, Uber trips, …) and lists them with their original invoices.
