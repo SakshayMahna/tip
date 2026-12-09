@@ -41,16 +41,13 @@ python3 -m http.server 8000      # then open http://localhost:8000
 
 Proof that money left your account (a Google Pay or other UPI confirmation) is kept as a screenshot in your own Gmail, filed as a note to yourself. Tip lists the ones in the selected period in the **Payment screenshots** strip under the spending summary, and **Download all** gives you a ZIP for a claim.
 
-- **On a computer:** **+ Add** and pick the images.
+- **On a computer:** **+ Add** and pick the images, or copy an image and press ⌘V / Ctrl+V in Tip.
 - **On iPhone, from Google Pay:** tap the share button on the payment screen, then **Tip**. Set this up once with a Shortcut:
   1. Open **Shortcuts** → **+** → name it **Tip**. In its settings (ⓘ), turn on **Show in Share Sheet** and set it to receive **Images** only.
-  2. Add **Resize Image**, tap its **Image** and choose **Shortcut Input**, width **1080** (keeps the link small).
-  3. Add **Convert Image** → **PNG**, **Preserve Metadata** off. (Not JPEG: JPEG turns transparent backgrounds black, and Google Pay's share image can come out all black.)
-  4. Add **Base64 Encode** (Line Breaks: **None**), then **URL Encode**.
-  5. Add **Text**: `https://sakshaymahna.github.io/tip/#shot=` followed by the **URL Encoded Text** variable.
-  6. Add **Open URLs**.
+  2. Add **Copy to Clipboard**. Its input should read **Shortcut Input** (tap it to choose that if not). Tap **›** and turn on **Local Only**, so the image doesn't sync to your other devices.
+  3. Add **Open URLs** with `https://sakshaymahna.github.io/tip/#paste`.
 
-  The share opens Tip in Safari with a preview. Tap **Save to Gmail** (the first time, approve the save permission). The image travels after the `#`, which browsers never send to a server, and Tip clears it from the address bar straight away.
+  The share opens Tip in Safari. Tap **Paste screenshot**, then iPhone's **Paste** bubble, check the preview, and tap **Save to Gmail** (the first time, approve the save permission). Tip can't read your clipboard on its own: only when you tap Paste. If pasting doesn't work, **Choose image** picks it from Photos instead.
 - **Optional, any screen:** duplicate the Shortcut and add **Take Screenshot** at the start, then assign it to **Settings → Accessibility → Touch → Back Tap**.
 
 Only screenshots Tip filed, or that you emailed yourself from your own account, are shown. A screenshot emailed to you by someone else never is. To remove one, tap its **×** (or **Clear all**): it moves to Gmail Trash, with **Undo**.

@@ -752,6 +752,46 @@ function takeHandOff() {
   });
 }
 
+// For error messages: what arrived, so a cut-off or wrong-format share can be told apart.
+function describeBytes(b) {
+  const kb = `${Math.max(1, Math.round(b.length / 1024))} KB`;
+  if (!b.length) return 'empty';
+  if (b.length > MAX_SHOT_BYTES) return `${kb}, over the 10 MB limit`;
+  const head = String.fromCharCode(...b.slice(0, 12)).replace(/[^\x20-\x7e]/g, '.');
+  return `${kb}, starting "${head}"`;
+}
+
+// Clipboard hand-off: the iPhone Shortcut copies the shared image and opens …/tip/#paste.
+// Reading the clipboard needs a tap (and iOS shows its own "Paste" bubble), so Tip can never read it unasked.
+function showPaste() {
+  const d = $('detail');
+  const msg = h('p', { class: 'muted', style: 'font-size:13px' }, 'Tap Paste screenshot, then tap Paste when your iPhone asks.');
+  const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  pick.onchange = async () => showHandOff(await Promise.all([...pick.files].map(async f => new Uint8Array(await f.arrayBuffer()))));
+  const paste = h('button', { class: 'btn primary' }, 'Paste screenshot');
+  paste.onclick = async () => {
+    try {
+      if (!navigator.clipboard?.read) throw new Error('This browser can\'t paste images. Use Choose image instead.');
+      const images = [];
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith('image/'));
+        if (type) images.push(new Uint8Array(await (await item.getType(type)).arrayBuffer()));
+      }
+      if (!images.length) throw new Error('There is no image on the clipboard. Share the screenshot to Tip again, or use Choose image.');
+      showHandOff(images);
+    } catch (e) {
+      msg.textContent = e.name === 'NotAllowedError' ? 'Paste was cancelled or blocked. Tap Paste screenshot again, or use Choose image.' : e.message;
+    }
+  };
+  d.replaceChildren(
+    h('div', { class: 'head' }, h('img', { class: 'appicon', src: 'assets/logo.svg', alt: '' }),
+      h('div', { style: 'font-weight:650' }, 'Add payment screenshot'),
+      h('button', { class: 'close', 'aria-label': 'Close', onclick: () => d.close() }, '×')),
+    h('div', { class: 'body' }, msg, pick),
+    h('div', { class: 'foot' }, h('button', { class: 'btn ghost', onclick: () => pick.click() }, 'Choose image'), paste));
+  if (!d.open) d.showModal();
+}
+
 function showHandOff(images) {
   const d = $('detail');
   const good = images.filter(b => imageType(b) && b.length <= MAX_SHOT_BYTES);
@@ -759,7 +799,7 @@ function showHandOff(images) {
   const n = good.length, bad = images.length - n;
   const msg = h('p', { class: 'muted', style: 'font-size:13px' },
     n ? `It will be filed in your Gmail as a note to yourself (not in your inbox; nothing is sent). Only save screenshots you took.${bad ? ` ${bad} item${bad === 1 ? ' was' : 's were'} skipped: not an image, or over 10 MB.` : ''}`
-      : 'That share did not contain a readable image (PNG, JPEG, WebP, HEIC or GIF, up to 10 MB).');
+      : `That share did not contain a readable image (PNG, JPEG, WebP, HEIC or GIF, up to 10 MB). Received: ${images.map(describeBytes).join('; ') || 'nothing'}.`);
   const save = h('button', { class: 'btn primary' }, n > 1 ? `Save ${n} to Gmail` : 'Save to Gmail');
   const done = () => { d.close(); urls.forEach(u => URL.revokeObjectURL(u)); };
   save.onclick = async () => {
@@ -782,7 +822,7 @@ function showHandOff(images) {
       h('button', { class: 'close', 'aria-label': 'Close', onclick: done }, '×')),
     h('div', { class: 'body' }, ...urls.map(u => h('img', { class: 'shotfull', src: u, alt: 'Shared screenshot', style: 'margin-bottom:10px' })), msg),
     h('div', { class: 'foot' }, h('button', { class: 'btn ghost', onclick: done }, 'Cancel'), n ? save : null));
-  d.showModal();
+  if (!d.open) d.showModal();
 }
 
 // Start: resume this tab's session if still valid, else offer one-tap "Continue as …".
@@ -796,9 +836,24 @@ if (resumed) {
   showApp();
   load();
 } else greet();
-const handOff = takeHandOff();
-if (handOff) showHandOff(handOff);
-window.addEventListener('hashchange', () => { const imgs = takeHandOff(); if (imgs) showHandOff(imgs); });
+function route() {
+  if (location.hash === '#paste') {
+    history.replaceState(null, '', location.pathname + location.search);
+    return showPaste();
+  }
+  const imgs = takeHandOff(); // older Shortcuts: image inside the link
+  if (imgs) showHandOff(imgs);
+}
+route();
+window.addEventListener('hashchange', route);
+// On a computer: paste an image anywhere in Tip (⌘V / Ctrl+V) to save it as a payment screenshot.
+document.addEventListener('paste', async e => {
+  if (e.target.closest?.('input, textarea')) return;
+  const files = [...(e.clipboardData?.files ?? [])].filter(f => f.type.startsWith('image/'));
+  if (!files.length) return;
+  e.preventDefault();
+  showHandOff(await Promise.all(files.map(async f => new Uint8Array(await f.arrayBuffer()))));
+});
 $('search').oninput = e => { state.q = e.target.value.trim().toLowerCase(); renderList(); };
 $('selectAll').onchange = e => { for (const r of visible()) e.target.checked ? state.selected.add(r.id) : state.selected.delete(r.id); renderList(); renderSelection(); };
 $('selClear').onclick = () => { state.selected.clear(); renderList(); renderSelection(); };
